@@ -16,3 +16,7 @@
 #if SUPPORT_RTOS != 0 && SUPPORT_RTOS != 1
 #error "SUPPORT_RTOS must be 0 or 1."
 #endif
+
+#if SUPPORT_LORA != 0
+#error "This firmware is PM-D4-only; LoRa support is locked off."
+#endif

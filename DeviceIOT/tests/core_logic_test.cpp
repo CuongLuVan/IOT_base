@@ -12,6 +12,7 @@
 #include "../ByteCodec.h"
 #include "../Countdown.h"
 #include "../OnTimer.h"
+#include "../PmD4.h"
 #include "../PortArbiter.h"
 #include "../ScheduleCore.h"
 #include "../ThresholdControl.h"
@@ -601,6 +602,27 @@ static void testAirQuality()
     CHECK(pm25ToAqi(1000) == 500);
 }
 
+static void testPmD4()
+{
+    // PM-D4 protocol: 42 4D 00 1C, PM1/PM2.5/PM10 are words 1..3.
+    uint8_t frame[32] = {0x42, 0x4D, 0x00, 0x1C, 0x00, 0x07, 0x00, 0x19, 0x01, 0x2C};
+    for (size_t i = 10; i < 30; ++i) frame[i] = 0;
+    uint16_t checksum = 0;
+    for (size_t i = 0; i < 30; ++i) checksum += frame[i];
+    frame[30] = static_cast<uint8_t>(checksum >> 8);
+    frame[31] = static_cast<uint8_t>(checksum);
+
+    pmd4::Parser parser;
+    pmd4::Reading reading = {};
+    for (size_t i = 0; i < sizeof(frame) - 1; ++i) CHECK(!parser.push(frame[i], reading));
+    CHECK(parser.push(frame[31], reading));
+    CHECK(reading.pm1_0 == 7 && reading.pm2_5 == 25 && reading.pm10 == 300);
+
+    frame[31] ^= 1;  // A corrupt checksum must never produce an exportable sample.
+    pmd4::Parser corrupt;
+    for (uint8_t value : frame) CHECK(!corrupt.push(value, reading));
+}
+
 int main()
 {
     testCalendar();
@@ -621,6 +643,7 @@ int main()
     testRegion();
     testPortArbiter();
     testAirQuality();
+    testPmD4();
     if (failures == 0) std::printf("All core logic tests passed\n");
     return failures == 0 ? 0 : 1;
 }

@@ -42,12 +42,16 @@
 #define SETTINGS_FLUSH_RETRY_MAX_MS 600000UL
 #define SETTINGS_FLUSH_MAX_RETRIES 5
 
-// Sensors: the PMS UART is polled every SENSOR_TASK_POLL_MS; DHT11 needs at
-// least 2 s between reads.
+// PM-D4 UART polling and low-power sampling. The datasheet specifies a
+// response time of <= 3 s, so five seconds are allowed after SLEEP goes HIGH
+// before accepting a frame. The sensor then has 10 s to supply a valid frame.
 #define SENSOR_TASK_POLL_MS 20UL
-#define DHT_READ_INTERVAL_MS 4000UL
-// Minimum interval between two sensor publishes.
-#define SENSOR_PUBLISH_MIN_INTERVAL_MS 5000UL
+#define PMD4_SAMPLE_INTERVAL_MS 300000UL
+#define PMD4_WAKE_STABILIZE_MS 5000UL
+#define PMD4_FRAME_TIMEOUT_MS 10000UL
+// PM-D4 export interval: publish the most recent checksum-valid PM1.0,
+// PM2.5 and PM10 values at most once per five minutes.
+#define SENSOR_PUBLISH_MIN_INTERVAL_MS PMD4_SAMPLE_INTERVAL_MS
 
 // TaskDevice polls the button and applies commands every period, so the
 // button debounce works and queued commands are applied without delay.

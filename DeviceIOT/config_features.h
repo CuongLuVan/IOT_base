@@ -3,11 +3,13 @@
 // DeviceIOT (ESP32) feature switches. Every flag is 0 or 1.
 
 #ifndef ESP32
-#error "DeviceIOT requires an ESP32 target; build DeviceIOT8266 for ESP8266."
+#error "DeviceIOT requires an ESP32 target."
 #endif
 
 // The ESP32 core always runs FreeRTOS.
 #define SUPPORT_RTOS 1
+// This PM-D4 build has no LoRa radio. Keep it locked off so radio code and
+// its hardware pins cannot be enabled accidentally.
 #define SUPPORT_LORA 0
 
 // ---------------------------------------------------------------------------

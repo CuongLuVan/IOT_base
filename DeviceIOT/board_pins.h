@@ -24,27 +24,21 @@
 #define NETWORK_CONFIG_BUTTON_PIN 0
 #define INPUT_PULLUP_PIN 13
 
-// DHT11 temperature / humidity sensor.
-// WARNING: GPIO12 (MTDI) is a strapping pin. It selects the flash voltage at
-// reset: the pull-up resistor of every DHT module holds it HIGH, which sets
-// VDD_SDIO to 1.8 V, and an ESP32-WROOM-32 (3.3 V flash) then fails to boot or
-// boot-loops. Fix one of two ways before deploying:
-//   1. Rewire DHT DATA to a non-strapping pin (e.g. GPIO32) and change DHT_PIN.
-//   2. Keep GPIO12 and burn the flash-voltage eFuse once (irreversible):
-//        espefuse.py --port <PORT> set_flash_voltage 3.3V
-//      then define DHT_PIN_STRAPPING_ACKNOWLEDGED to silence the build
-//      warning (TaskSensor.cpp).
-#define DHT_PIN 12
-#define DHT_TYPE DHT11
-
-// PMS dust sensor on UART2 (Serial2). UART0 is the console, and the default
-// UART1 pins (26/27) belong to the high-speed IMU bus. Wire PMS TX -> GPIO16.
-#define PMS_SERIAL Serial2
-#define PMS_RX_PIN 16
-#define PMS_TX_PIN 17
-#define SENSOR_SERIAL_BAUD_RATE 9600
-// Sensors of "va" a threshold rule may use: humidity, temperature, dust,
-// PM2.5, PM10, PM1.
+// PM-D4 dust sensor on UART2 (Serial2). UART0 is the console, and the default
+// UART1 pins (26/27) belong to the high-speed IMU bus. Wire PM-D4 PIN5 (TXD)
+// to GPIO16. GPIO17 is ESP32 TX and connects to PM-D4 PIN4 (RXD); PM-D4 has
+// no documented UART command packet in its datasheet, so it is reserved for
+// future vendor-documented commands and is not written by this firmware.
+// PM-D4 PIN6/PIN7 are NC and PIN8 is its optional PWM output: leave all three
+// open. Power PIN1 from 5 V and connect PIN2 to GND. Wire PIN3 (SLEEP) to
+// GPIO32: LOW sleeps the sensor; HIGH wakes it for a scheduled measurement.
+#define PMD4_SERIAL Serial2
+#define PMD4_RX_PIN 16
+#define PMD4_TX_PIN 17
+#define PMD4_SLEEP_PIN 32
+#define PMD4_SERIAL_BAUD_RATE 9600
+// Only PM-D4 readings are valid in this build. The wire-format positions stay
+// backward compatible: dust AQI, PM2.5, PM10 and PM1 are positions 3..6.
 #define THRESHOLD_SENSOR_COUNT 6
 
 // SX127x LoRa (SUPPORT_LORA) on the default VSPI bus.
