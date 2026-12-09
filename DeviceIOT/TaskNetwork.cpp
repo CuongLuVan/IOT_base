@@ -414,7 +414,7 @@ void publishTelemetry(uint32_t nowMs)
     if (!telemetrySent || nowMs - lastTelemetryMs >= SYSTEM_TASK_TELEMETRY_INTERVAL_MS) {
         telemetrySent = true;
         lastTelemetryMs = nowMs;
-        publishSystemTelemetry();
+        //publishSystemTelemetry();
     }
 }
 

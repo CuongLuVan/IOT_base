@@ -73,7 +73,14 @@ bool pollPmD4()
         working.valueDust_PM1 = data.pm1_0;
         working.valueDust_PM2_5 = data.pm2_5;
         working.valueDust_PM10 = data.pm10;
+
+
         working.valueDust = air_quality::pm25ToAqi(data.pm2_5);
+
+        DEVICE_LOGF_INFO("[Sensor] PM1=%d ug/m3, PM2.5=%d ug/m3, PM10=%d ug/m3, AQI=%d\n",
+                         working.valueDust_PM1, working.valueDust_PM2_5, working.valueDust_PM10,
+                         working.valueDust);
+        
         if (!working.pmsValid) DEVICE_LOG_INFO("[Sensor] PM-D4 dust sensor online");
         working.pmsValid = true;
         return true;
