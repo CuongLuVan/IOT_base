@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smart Office Climate</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="top" hidden>
+  <strong>🌡️ Smart Office Climate</strong>
+  <span id="who"></span>
+  <select id="zoneSel"></select>
+  <button id="btnNotify" class="ghost">🔔 Bật thông báo</button>
+  <button id="btnLogout" class="ghost">Đăng xuất</button>
+</header>
+
+<main>
+  <section id="loginBox" class="card narrow">
+    <h2>Đăng nhập</h2>
+    <form id="loginForm">
+      <label>Tên đăng nhập <input name="username" autocomplete="username" required></label>
+      <label>Mật khẩu <input name="password" type="password" autocomplete="current-password" required></label>
+      <button type="submit">Đăng nhập</button>
+      <p id="loginErr" class="err"></p>
+    </form>
+  </section>
+
+  <div id="app" hidden>
+    <div id="toast" class="toast" hidden></div>
+
+    <section class="grid">
+      <div class="card" id="climateCard">
+        <h3>Khu vực <span id="zName"></span></h3>
+        <div class="big"><span id="tVal">--</span>°C <small id="hVal">--</small>% ẩm</div>
+        <p id="qLine" class="muted"></p>
+        <p>Điều hòa: <b id="acSet">--</b>°C <span id="acState" class="muted"></span></p>
+      </div>
+      <div class="card" id="voteCard">
+        <h3>Mọi người đang cảm thấy</h3>
+        <div class="bars">
+          <div><span>Nóng</span><i id="bHot"></i><b id="pHot">0%</b></div>
+          <div><span>Thoải mái</span><i id="bOk"></i><b id="pOk">0%</b></div>
+          <div><span>Lạnh</span><i id="bCold"></i><b id="pCold">0%</b></div>
+        </div>
+        <p class="muted" id="voteInfo"></p>
+      </div>
+    </section>
+
+    <section class="card" id="proposalCard" hidden>
+      <h3>Đề xuất điều chỉnh điều hòa</h3>
+      <p id="propText"></p>
+      <p class="muted" id="propMeta"></p>
+      <div id="propActions" hidden>
+        <button id="pAccept"></button>
+        <button id="pReject" class="danger">Từ chối</button>
+        <button id="pSnooze" class="ghost">Để sau</button>
+      </div>
+    </section>
+
+    <section class="card" id="feedbackCard">
+      <h3>Bạn thấy thế nào?</h3>
+      <div class="feel" id="feelBtns">
+        <button data-f="very_cold">🥶 Rất lạnh</button>
+        <button data-f="cold">🧊 Hơi lạnh</button>
+        <button data-f="comfortable">😊 Thoải mái</button>
+        <button data-f="hot">🥵 Hơi nóng</button>
+        <button data-f="very_hot">🔥 Rất nóng</button>
+      </div>
+      <textarea id="comment" maxlength="500" placeholder="Ghi chú thêm (không bắt buộc)"></textarea>
+      <p id="myFb" class="muted"></p>
+      <button id="btnWithdraw" class="ghost" hidden>Rút lại phản ánh</button>
+      <p id="fbErr" class="err"></p>
+      <p class="muted">Phản ánh của bạn chỉ được dùng để tổng hợp, không hiển thị tên bạn cho người khác.</p>
+      <div id="presenceBox" hidden>
+        <button id="btnCheckin" class="ghost">Tôi đang ở phòng họp này</button>
+      </div>
+    </section>
+
+    <section class="card" id="staffCard" hidden>
+      <h3>Dành cho người điều khiển</h3>
+      <div id="sensorList"></div>
+      <div class="row">
+        <label><input type="checkbox" id="lockChk"> Khóa điều khiển tự động</label>
+        <button id="btnAnalyze" class="ghost">Phân tích ngay</button>
+      </div>
+      <div class="row" id="manualRow">
+        <input id="manualT" type="number" step="1" placeholder="°C">
+        <button id="btnManual">Đặt nhiệt độ thủ công</button>
+      </div>
+      <h4>Lịch sử đề xuất</h4>
+      <div id="propList"></div>
+    </section>
+
+    <section class="card" id="adminCard" hidden>
+      <h3>Quản trị</h3>
+      <pre id="overview"></pre>
+      <h4>Nhật ký gần đây</h4>
+      <div id="auditList" class="small"></div>
+    </section>
+  </div>
+</main>
+
+<div id="consent" class="modal" hidden>
+  <div class="card narrow">
+    <h3>Bật thông báo?</h3>
+    <p>Khi phòng quá nóng hoặc quá lạnh, hệ thống sẽ gửi cho người phụ trách điều hòa một thông báo để xác nhận chỉnh nhiệt độ. Trình duyệt sẽ hỏi quyền sau khi bạn đồng ý.</p>
+    <button id="consentYes">Đồng ý</button>
+    <button id="consentNo" class="ghost">Để sau</button>
+  </div>
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
