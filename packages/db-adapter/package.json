@@ -1,0 +1,49 @@
+{
+  "name": "db-adapter",
+  "version": "1.0.0",
+  "private": true,
+  "description": "MongoDB Native Driver compatible facade over MongoDB, SQLite, SQLite + JSON1, LMDB, RocksDB and NeDB (selected by DB_DRIVER).",
+  "main": "index.js",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "bson": "^6.10.4"
+  },
+  "peerDependenciesMeta": {
+    "mongodb": {
+      "optional": true
+    },
+    "better-sqlite3": {
+      "optional": true
+    },
+    "lmdb": {
+      "optional": true
+    },
+    "rocksdb": {
+      "optional": true
+    },
+    "@seald-io/nedb": {
+      "optional": true
+    }
+  },
+  "peerDependencies": {
+    "@seald-io/nedb": ">=4.0.0",
+    "better-sqlite3": ">=11.0.0",
+    "lmdb": ">=3.0.0",
+    "mongodb": ">=6.0.0",
+    "rocksdb": ">=5.0.0"
+  },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.js\"",
+    "test:integration": "node test/integration/compare.js"
+  },
+  "devDependencies": {
+    "@seald-io/nedb": "^4.1.2",
+    "lmdb": "^3.5.12",
+    "mongodb": "^6.22.0",
+    "mongodb-memory-server": "^10.4.3",
+    "rocksdb": "^5.2.1"
+  }
+}

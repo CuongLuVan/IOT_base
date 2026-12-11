@@ -1,0 +1,18 @@
+{
+  "name": "db-adapter-mongoose",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Drop-in replacement of require('mongoose') (Mongoose 5 subset) over db-adapter. DB_DRIVER=mongodb re-exports the real mongoose installed as 'mongoose-original'.",
+  "main": "index.js",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.js\""
+  },
+  "devDependencies": {
+    "mongodb-memory-server": "^10.4.3",
+    "mongoose-original": "npm:mongoose@^5.11.8"
+  }
+}
