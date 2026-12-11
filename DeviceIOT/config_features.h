@@ -8,7 +8,22 @@
 
 // The ESP32 core always runs FreeRTOS.
 #define SUPPORT_RTOS 1
-// This PM-D4 build has no LoRa radio. Keep it locked off so radio code and
+// ---------------------------------------------------------------------------
+// Device type. One source tree builds every device: pick ONE value and the
+// sensor code, pins, timing and wire format of the others are not compiled.
+//   DEVICE_SERVICE_DUST             (2) ESP32 (WROOM) + PM-D4 dust sensor
+//   DEVICE_SERVICE_PEOPLE_COUNTER   (3) ESP32-C3 Mini + AHT10 + VL53L0X
+// ---------------------------------------------------------------------------
+#define DEVICE_SERVICE_DUST 2
+#define DEVICE_SERVICE_PEOPLE_COUNTER 3
+// Identifier of the service type, also sent as "se" to the server.
+#define DEVICE_SERVICE_ID 3
+
+#if DEVICE_SERVICE_ID != DEVICE_SERVICE_DUST && DEVICE_SERVICE_ID != DEVICE_SERVICE_PEOPLE_COUNTER
+#error "DEVICE_SERVICE_ID must be 2 (dust, PM-D4) or 3 (people counter, AHT10 + VL53L0X)."
+#endif
+
+// This build has no LoRa radio. Keep it locked off so radio code and
 // its hardware pins cannot be enabled accidentally.
 #define SUPPORT_LORA 0
 
@@ -59,5 +74,10 @@
 // a password accepts commands without "pa".
 #define ENABLE_COMMAND_PASSWORD 1
 
-// Identifier of the service type supported by this firmware/application.
-#define DEVICE_SERVICE_ID 2
+// High-speed ADC / IMU / ADS8866 capture needs the HSPI + VSPI buses of the
+// classic ESP32 (dust device only). The ESP32-C3 has no such buses.
+#if DEVICE_SERVICE_ID == DEVICE_SERVICE_DUST
+#define SUPPORT_HIGH_SPEED_CAPTURE 1
+#else
+#define SUPPORT_HIGH_SPEED_CAPTURE 0
+#endif

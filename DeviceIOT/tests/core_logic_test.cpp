@@ -1,17 +1,19 @@
 // Host unit tests of the pure firmware logic (no Arduino needed): ScheduleCore.h,
-// PortArbiter.h, OnTimer.h, Countdown.h, ThresholdControl.h, ByteCodec.h, AirQuality.h.
+// PortArbiter.h, OnTimer.h, Countdown.h, ThresholdControl.h, ByteCodec.h, PassageCounter.h, Aht10.h, AirQuality.h, PmD4.h.
 // Run from the repository root: make test
 // Arduino IDE does not compile this folder (only the sketch root and src/).
 //
-// This file is identical in DeviceIOT and DeviceIOT8266 (tools/check_shared_files.sh).
+// DeviceIOT only (dust and people-counter logic); no longer shared with DeviceIOT8266.
 
 #include <cstdio>
 #include <cstring>
 
+#include "../Aht10.h"
 #include "../AirQuality.h"
 #include "../ByteCodec.h"
 #include "../Countdown.h"
 #include "../OnTimer.h"
+#include "../PassageCounter.h"
 #include "../PmD4.h"
 #include "../PortArbiter.h"
 #include "../ScheduleCore.h"
@@ -586,6 +588,45 @@ static void testPortArbiter()
     CHECK(a6.step(0x01, timer, report) == 0x00 && report.onTimerExpired == 0x01);
 }
 
+// AHT10 frame: status, 20 bit humidity, 20 bit temperature.
+static void testAht10()
+{
+    // 50 %RH -> raw 0x80000; 25 C -> raw (25+50)/200*2^20 = 0x60000.
+    const uint8_t good[6] = {0x1C, 0x80, 0x00, 0x06, 0x00, 0x00};
+    aht10::Reading reading = {};
+    CHECK(aht10::decode(good, reading));
+    CHECK(reading.humidityCenti == 5000 && reading.temperatureCenti == 2500);
+
+    const uint8_t busy[6] = {0x9C, 0x80, 0x00, 0x06, 0x00, 0x00};
+    CHECK(!aht10::decode(busy, reading));
+    const uint8_t empty[6] = {0x1C, 0, 0, 0, 0, 0};
+    CHECK(!aht10::decode(empty, reading));
+}
+
+// One passage = distance > 400 mm, then < 400 mm.
+static void testPassageCounter()
+{
+    passage::Counter counter(400);
+    int total = 0;
+    auto feed = [&](uint16_t mm) { if (counter.update(mm)) ++total; };
+
+    feed(100); feed(100);              // Starts near: nothing until it was far.
+    CHECK(total == 0);
+    feed(900); feed(900);              // Far.
+    feed(300); feed(300);              // Near: first passage.
+    CHECK(total == 1);
+    feed(250); feed(200);              // Still near: no second count.
+    CHECK(total == 1);
+    feed(8190); feed(8190);            // Out of range counts as far.
+    feed(350); feed(350);
+    CHECK(total == 2);
+    feed(900); feed(100); feed(900);   // Single noisy sample: ignored.
+    feed(900); feed(900);
+    CHECK(total == 2);
+    feed(400); feed(400);              // Exactly on the threshold: ignored.
+    CHECK(total == 2);
+}
+
 // PM2.5 -> US EPA AQI (2024 breakpoints).
 static void testAirQuality()
 {
@@ -644,6 +685,8 @@ int main()
     testPortArbiter();
     testAirQuality();
     testPmD4();
+    testAht10();
+    testPassageCounter();
     if (failures == 0) std::printf("All core logic tests passed\n");
     return failures == 0 ? 0 : 1;
 }

@@ -58,6 +58,9 @@ InfoDeviceControl status = {};
 bool haveSensor = false;
 bool haveStatus = false;
 bool sensorDirty = false;
+// A new passage count is published at once; only temperature / humidity are
+// throttled to SENSOR_PUBLISH_MIN_INTERVAL_MS.
+bool countDirty = false;
 bool statusDirty = false;
 bool sensorPublished = false;
 uint32_t lastSensorPublishMs = 0;
@@ -183,6 +186,9 @@ void collectTaskState()
 {
     InfoSensor latestSensor;
     if (TaskSensor::copyLatest(latestSensor) && (!haveSensor || latestSensor.sampleSequence != sensor.sampleSequence)) {
+#if DEVICE_SERVICE_ID == DEVICE_SERVICE_PEOPLE_COUNTER
+        if (haveSensor && latestSensor.valueCount != sensor.valueCount) countDirty = true;
+#endif
         sensor = latestSensor;
         haveSensor = true;
         sensorDirty = true;
@@ -393,7 +399,7 @@ void publishTelemetry(uint32_t nowMs)
     if (!mqtt.isConnected()) return;
 
     const bool sensorDue =
-        sensorDirty && (!sensorPublished || nowMs - lastSensorPublishMs >= SENSOR_PUBLISH_MIN_INTERVAL_MS);
+        sensorDirty && (countDirty || !sensorPublished || nowMs - lastSensorPublishMs >= SENSOR_PUBLISH_MIN_INTERVAL_MS);
     const bool retryDue = !infoFailed || nowMs - lastInfoFailureMs >= kPublishRetryMs;
     if ((statusDirty || sensorDue) && retryDue) {
         // The flags stay set until a publish succeeds, so a failed one is retried.
@@ -403,6 +409,7 @@ void publishTelemetry(uint32_t nowMs)
                 lastSensorPublishMs = nowMs;
             }
             sensorDirty = false;
+            countDirty = false;
             statusDirty = false;
             infoFailed = false;
         } else {

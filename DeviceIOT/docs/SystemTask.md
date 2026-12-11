@@ -9,7 +9,7 @@
 | Module | Set up by | Runs in | Does |
 |---|---|---|---|
 | `TaskDevice` | `.ino` `setup()` | TaskDevice (every `DEVICE_TASK_PERIOD_MS`, priority 3) | owns the outputs and the device button; applies commands (`PortArbiter.h`) |
-| `TaskSensor` | `.ino` `setup()` | TaskSensor (core 1) | reads DHT11 / PMS, calls `ThresholdControl::evaluate()` on each sample, runs high-speed capture |
+| `TaskSensor` | `.ino` `setup()` | TaskSensor (core 1) | reads PM-D4 (service 2) or AHT10 / VL53 (service 3), calls `ThresholdControl::evaluate()` on each sample, runs high-speed capture |
 | `Automation` (`ScheduleEngine`, `OnTimer`, `Countdown`, `ThresholdControl`) | `SystemTask::setup()` | settings edited by TaskNetwork in RAM; `runSchedules()` / `flushSettingsIfDue()` in SystemTask | schedules, auto OFF, countdown, threshold rules |
 | `SystemTask` | `.ino` `setup()` | SystemTask | heartbeat check, automation cycle, settings commit, telemetry snapshot |
 

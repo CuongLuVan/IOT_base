@@ -13,9 +13,14 @@
 #if SUPPORT_RTOS
 namespace {
 
-// ESP32: Wi-Fi runs on core 0, so the sensor sampling gets core 1.
+// Classic ESP32: Wi-Fi runs on core 0, so the sensor sampling gets core 1.
+// ESP32-C3 has a single core: everything runs on core 0.
 constexpr BaseType_t kNetworkCore = 0;
+#if CONFIG_FREERTOS_UNICORE
+constexpr BaseType_t kSensorCore = 0;
+#else
 constexpr BaseType_t kSensorCore = 1;
+#endif
 
 bool createTask(TaskFunction_t entry, const char* name, uint32_t stackSize, UBaseType_t priority,
                 task_watchdog::Slot slot, BaseType_t core)

@@ -1,6 +1,13 @@
 #pragma once
 
-// DeviceIOT (ESP32-WROOM-32 DevKit V1) wiring and output ports.
+// DeviceIOT wiring and output ports, selected by DEVICE_SERVICE_ID
+// (config_features.h):
+//   DEVICE_SERVICE_DUST             ESP32-WROOM-32 DevKit V1 + PM-D4
+//   DEVICE_SERVICE_PEOPLE_COUNTER   ESP32-C3 Mini + AHT10 + VL53L0X
+// The pins of the other device are not defined, so they cannot be mixed up.
+
+#if DEVICE_SERVICE_ID == DEVICE_SERVICE_DUST
+// ===== Dust device: ESP32-WROOM-32 DevKit V1 ================================
 
 // Outputs. Bit n of every port byte (device_port, "value", "mask") drives one
 // output; bit0 = pump, bit1 = device 1.
@@ -41,6 +48,45 @@
 // backward compatible: dust AQI, PM2.5, PM10 and PM1 are positions 3..6.
 #define THRESHOLD_SENSOR_COUNT 6
 
+#elif DEVICE_SERVICE_ID == DEVICE_SERVICE_PEOPLE_COUNTER
+// ===== People counter: ESP32-C3 Mini ========================================
+// GPIO2, GPIO8 and GPIO9 are strapping pins and GPIO18/19 are USB: only GPIO9
+// (the BOOT button) is used here.
+
+// Outputs. Bit n of every port byte (device_port, "value", "mask") drives one
+// output; bit0 = pump, bit1 = device 1.
+#define OUTPUT_PUMP_PIN 6
+#define OUTPUT_DEVICE_1_PIN 7
+// Outputs that physically exist; every command is masked with this.
+#define DEVICE_OUTPUT_MASK 0x03
+// Ports schedules, threshold rules and countdowns may drive.
+#define AUTOMATION_PORT_MASK DEVICE_OUTPUT_MASK
+// Output toggled by the device button (the pump).
+#define BUTTON_TOGGLE_PORT_MASK 0x01
+
+#if (BUTTON_TOGGLE_PORT_MASK & ~DEVICE_OUTPUT_MASK) != 0
+#error "The device button must toggle an existing output."
+#endif
+
+// Device button: toggles BUTTON_TOGGLE_PORT_MASK (TaskDevice).
+#define DEVICE_BUTTON_PIN 10
+// Network configuration button (GPIO9 / BOOT): a long press selects the Wi-Fi
+// mode (TaskNetwork). A different button from DEVICE_BUTTON_PIN.
+#define NETWORK_CONFIG_BUTTON_PIN 9
+#define INPUT_PULLUP_PIN 3
+
+// I2C bus shared by the AHT10 (temperature / humidity, address 0x38) and the
+// VL53 distance sensor (address 0x29). Both run at 3.3 V; wire SDA to GPIO4 and
+// SCL to GPIO5. Most breakout boards already carry the pull-up resistors.
+#define I2C_SDA_PIN 4
+#define I2C_SCL_PIN 5
+#define I2C_CLOCK_HZ 400000
+// Sensor numbers of the wire format ("va" and threshold rules):
+// 1 humidity x100, 2 temperature x100, 3 distance mm, 4 passage count.
+#define THRESHOLD_SENSOR_COUNT 4
+
+#endif  // DEVICE_SERVICE_ID
+
 // SX127x LoRa (SUPPORT_LORA) on the default VSPI bus.
 #define LORA_FREQUENCY_HZ 915E6L
 #define LORA_CS_PIN 5
@@ -60,7 +106,8 @@
 #error "A LoRa pin is wired to the device button."
 #endif
 
-// High-speed capture. Reassign these pins if they conflict with the board wiring.
+// High-speed capture (dust device only). Reassign these pins if they conflict with the board wiring.
+#if SUPPORT_HIGH_SPEED_CAPTURE
 #define HS_ADC_PIN 34
 #define HS_ICM_SCK_PIN 25
 #define HS_ICM_MISO_PIN 26
@@ -71,3 +118,4 @@
 #define HS_ADS_MISO_PIN 19
 #define HS_ADS_CNV_PIN 21
 #define HS_ADS_SPI_HZ 16000000
+#endif

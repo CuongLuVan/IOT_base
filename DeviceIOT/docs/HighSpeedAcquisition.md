@@ -1,3 +1,5 @@
+> **ESP32-C3 (DEVICE_SERVICE_ID 3):** tính năng này bị tắt (`SUPPORT_HIGH_SPEED_CAPTURE 0`) vì C3 không có bus HSPI/VSPI. Chỉ bật với thiết bị bụi (ID 2). Mọi lệnh thu tốc độ cao bị từ chối.
+
 # Giao thức thu mẫu tốc độ cao
 
 Tài liệu này mô tả phần firmware ESP32 và giao diện ghép nối cho backend/mobile. MQTT chỉ dùng để điều khiển và nhận trạng thái; dữ liệu mẫu đi trực tiếp từ ESP32 tới backend bằng UDP.

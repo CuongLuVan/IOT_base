@@ -245,7 +245,8 @@ Tối đa **2 cài đặt**, mỗi cài đặt **4 byte** gộp thành một s�
 | 2 | 21 (bit5) | `0` = khi sensor **≥** ngưỡng, `1` = khi sensor **≤** ngưỡng |
 | 3-4 | 15..0 | Ngưỡng `int16`, cùng đơn vị với `va` |
 
-Sensor: 1 độ ẩm ×100, 2 nhiệt độ ×100, 3 bụi, 4 PM2.5, 5 PM10, 6 PM1 (cổng: bit0 bơm, bit1 thiết bị 1).
+Sensor (DEVICE_SERVICE_ID 2, bụi): 1 độ ẩm ×100, 2 nhiệt độ ×100, 3 bụi, 4 PM2.5, 5 PM10, 6 PM1.
+Sensor (DEVICE_SERVICE_ID 3, đếm người): 1 độ ẩm ×100, 2 nhiệt độ ×100, 3 khoảng cách (mm), 4 số lượt ra vào (cổng: bit0 bơm, bit1 thiết bị 1).
 
 ```json
 {"com":14,"id":1,"value":34671544,"pa":"..."}

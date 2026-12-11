@@ -1,3 +1,8 @@
+// TaskSensorDust.cpp: build only when DEVICE_SERVICE_ID == DEVICE_SERVICE_DUST (config_features.h).
+#include "define_All.h"
+
+#if DEVICE_SERVICE_ID == DEVICE_SERVICE_DUST
+
 #include "TaskSensor.h"
 
 #include "AirQuality.h"
@@ -183,3 +188,5 @@ bool TaskSensor::copyLatest(InfoSensor& destination)
     destination = published;
     return true;
 }
+
+#endif  // DEVICE_SERVICE_ID == DEVICE_SERVICE_DUST (PM-D4 dust sensor)

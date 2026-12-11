@@ -42,6 +42,7 @@
 #define SETTINGS_FLUSH_RETRY_MAX_MS 600000UL
 #define SETTINGS_FLUSH_MAX_RETRIES 5
 
+#if DEVICE_SERVICE_ID == DEVICE_SERVICE_DUST
 // PM-D4 UART polling and low-power sampling. The datasheet specifies a
 // response time of <= 3 s, so five seconds are allowed after SLEEP goes HIGH
 // before accepting a frame. The sensor then has 10 s to supply a valid frame.
@@ -52,6 +53,22 @@
 // PM-D4 export interval: publish the most recent checksum-valid PM1.0,
 // PM2.5 and PM10 values at most once per five minutes.
 #define SENSOR_PUBLISH_MIN_INTERVAL_MS PMD4_SAMPLE_INTERVAL_MS
+#elif DEVICE_SERVICE_ID == DEVICE_SERVICE_PEOPLE_COUNTER
+// TaskSensor loop period. The distance sensor is polled every RANGE_POLL_MS so
+// a person crossing the beam is seen; the AHT10 is read every five minutes and
+// that reading is published (a counted passage is published at once).
+#define SENSOR_TASK_POLL_MS 20UL
+#define AHT10_SAMPLE_INTERVAL_MS 30000UL
+#define RANGE_POLL_MS 50UL
+#define RANGE_TIMING_BUDGET_US 33000UL
+#define RANGE_READ_TIMEOUT_MS 200
+#define RANGE_INIT_RETRY_MS 10000UL
+// One passage = distance above, then below, this value (40 cm).
+#define PASSAGE_THRESHOLD_MM 400
+// Throttle of sensor-only publishes (temperature / humidity). Passage counts
+// bypass it.
+#define SENSOR_PUBLISH_MIN_INTERVAL_MS AHT10_SAMPLE_INTERVAL_MS
+#endif
 
 // TaskDevice polls the button and applies commands every period, so the
 // button debounce works and queued commands are applied without delay.

@@ -4,6 +4,9 @@
 #include <ArduinoJson.h>
 #include <stdint.h>
 
+#include "config_features.h"
+
+#if DEVICE_SERVICE_ID == DEVICE_SERVICE_DUST
 // Latest sensor values (TaskSensor::copyLatest). Temperature and humidity are
 // centi-units (2570 = 25.70), dust values ug/m3; valueDust is the US EPA
 // PM2.5 AQI (AirQuality.h).
@@ -19,6 +22,21 @@ struct InfoSensor {
     bool dhtValid;            // valueHumi / valueTemp hold a real reading.
     bool pmsValid;            // The dust values hold a real reading.
 };
+#elif DEVICE_SERVICE_ID == DEVICE_SERVICE_PEOPLE_COUNTER
+// Latest sensor values (TaskSensor::copyLatest). Temperature and humidity are
+// centi-units (2570 = 25.70), distance is in mm, valueCount is the number of
+// passages counted since boot (PassageCounter.h).
+struct InfoSensor {
+    int valueHumi;
+    int valueTemp;
+    int valueDistance;
+    int valueCount;
+    int valueControl;
+    uint32_t sampleSequence;  // Increases with every new sample.
+    bool ahtValid;            // valueHumi / valueTemp hold a real reading.
+    bool distanceValid;       // valueDistance holds a real reading.
+};
+#endif
 
 struct InfoDeviceControl {
     uint8_t device_port;
@@ -37,7 +55,8 @@ struct DeviceCommand {
 };
 
 // Device info message: {"se":DEVICE_SERVICE_ID,"va":"<sensor list>","co":"<status list>"}.
-// "va" = humidity,temperature,dust AQI,PM2.5,PM10,PM1,control.
+// "va" (dust):    humidity,temperature,dust AQI,PM2.5,PM10,PM1,control.
+// "va" (counter): humidity,temperature,distance mm,passage count,control.
 // "co" = device_port,button_click,button_status,count_info.
 void writeDeviceInfo(JsonObject target, const InfoSensor& sensorValue, const InfoDeviceControl& statusDevice);
 String getInfoDevice(const InfoSensor& sensorValue, const InfoDeviceControl& statusDevice);

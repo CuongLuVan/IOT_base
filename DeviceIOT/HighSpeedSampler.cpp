@@ -12,6 +12,24 @@
 #include "SystemTask.h"
 #include "define_All.h"
 
+#if !SUPPORT_HIGH_SPEED_CAPTURE
+// Capture hardware (classic ESP32 only) is not built: every request is refused.
+HighSpeedSampler& HighSpeedSampler::GetInstance()
+{
+    static HighSpeedSampler instance;
+    return instance;
+}
+bool HighSpeedSampler::setup() { return false; }
+void HighSpeedSampler::initializeSensors() {}
+bool HighSpeedSampler::startSampling(const HighSpeedConfig&) { return false; }
+void HighSpeedSampler::stopSampling() {}
+bool HighSpeedSampler::isSamplingActive() const { return false; }
+bool HighSpeedSampler::isModeAvailable(HighSpeedMode) const { return false; }
+bool HighSpeedSampler::processSensorTask() { return false; }
+UBaseType_t HighSpeedSampler::packetQueueDepth() const { return 0; }
+bool HighSpeedSampler::receivePacket(HighSpeedUdpPacket&) { return false; }
+#else
+
 namespace {
 
 // ~280 B per packet. TaskNetwork drains it between its other work (MQTT,
@@ -478,3 +496,5 @@ bool HighSpeedSampler::receivePacket(HighSpeedUdpPacket& packet)
     memcpy(packet.bytes, queued.bytes, queued.length);
     return true;
 }
+
+#endif  // SUPPORT_HIGH_SPEED_CAPTURE
