@@ -2,15 +2,18 @@
 // The broker requires mutual TLS with an ECDSA P-256 client certificate whose
 // fingerprint is registered for MQTT_CLIENT_ID in mqtt_device_certs.json, and
 // only allows the topics listed for that clientId in mqtt_acl.json.
-require('dotenv').config();
+//
+// Runs as its own process (independent of index.js / server.js). All settings come
+// from the .env file of mqttClient (see app/config/loggerConfig.js and .env.sample):
+//   DB_DRIVER=mongodb            -> MongoDB server (APP_MONGO, APP_MONGO_PORT, APP_MONGO_TABLE)
+//   DB_DRIVER=sqlite_json1 | ... -> embedded database in DB_PATH through db-adapter
+// require('mongoose') resolves to packages/db-adapter-mongoose (package.json), which
+// picks the real mongoose 5 or the embedded engine from DB_DRIVER.
 var fs = require('fs');
-var path = require('path');
+var config = require('./app/config/loggerConfig.js'); // loads .env: before require('mongoose')
 var mqtt = require('mqtt');
-var events = require('events');
 var mongoose = require('mongoose');
-var mongoConfig = require('./app/config/mongoConfig.js');
 var SensorData = require('./app/models/SensorData.model');
-var emitter = new events.EventEmitter();
 
 var blocks = [
   { status: 'active', memory: [] },
@@ -18,23 +21,34 @@ var blocks = [
 ];
 var activeBlock = 0;
 
+console.log('Config: ' + (config.envFile || 'no .env file, environment variables only'));
+console.log(config.db.driver === 'mongodb'
+  ? 'Storage: MongoDB ' + config.redact(config.db.uri)
+  : 'Storage: DB_DRIVER=' + config.db.driver + ' DB_PATH=' + config.db.path + ' database=' + config.db.database);
+
+// Errors that retrying cannot fix: wrong configuration, missing engine library,
+// database locked by another process (rocksdb / nedb), unavailable engine (unqlite).
+var FATAL_DB_ERRORS = ['DriverUnavailableError', 'NotSupportedError'];
+var FATAL_DB_CODES = ['DB_ADAPTER_CONFIG', 'DB_ADAPTER_MISSING_DEPENDENCY', 'DB_ADAPTER_UNAVAILABLE'];
+function isFatalDbError(err) {
+  return Boolean(err) && (FATAL_DB_ERRORS.indexOf(err.name) !== -1 || FATAL_DB_CODES.indexOf(err.code) !== -1);
+}
+
 mongoose.set('useCreateIndex', true);
-mongoose.connect(mongoConfig.dbConfig, {
+mongoose.connect(config.db.uri, {
   useNewUrlParser: true,
   useUnifiedTopology: true
 }).catch(function (err) {
-  console.error('MongoDB connection failed:', err);
+  console.error('Database connection failed:', err);
+  if (isFatalDbError(err)) process.exit(1);
 });
-var mqttHost = process.env.MQTT_HOST || 'localhost';
-var mqttPort = Number(process.env.MQTT_PORT || 1885);
-var clientId = process.env.MQTT_CLIENT_ID || 'iot_data_logger';
-var certDir = process.env.MQTT_CERTS || path.resolve(__dirname, '..', 'mqttBroker', 'certs');
-// Topic filters allowed for this clientId in mqtt_acl.json ('#' is refused).
-var subscribeTopics = (process.env.MQTT_SUBSCRIBE_TOPICS || 'pub_c/+,devices/+/data,iot/power/#,iot/alert/#')
-  .split(',').map(function (topic) { return topic.trim(); }).filter(Boolean);
 
-function readCredential(envName, fileName) {
-  var file = process.env[envName] || path.join(certDir, fileName);
+var mqttHost = config.mqtt.host;
+var mqttPort = config.mqtt.port;
+var clientId = config.mqtt.clientId;
+var subscribeTopics = config.mqtt.topics;
+
+function readCredential(file, envName) {
   if (!fs.existsSync(file)) {
     console.error('MQTT credential not found: ' + file + ' (set ' + envName + ' or MQTT_CERTS)');
     process.exit(1);
@@ -44,22 +58,22 @@ function readCredential(envName, fileName) {
 
 var options = {
   clientId: clientId,
-  ca: readCredential('MQTT_CA_CERT', 'ca.crt'),
-  cert: readCredential('MQTT_CLIENT_CERT', clientId + '.crt'),
-  key: readCredential('MQTT_CLIENT_KEY', clientId + '.key'),
+  ca: readCredential(config.mqtt.caFile, 'MQTT_CA_CERT'),
+  cert: readCredential(config.mqtt.certFile, 'MQTT_CLIENT_CERT'),
+  key: readCredential(config.mqtt.keyFile, 'MQTT_CLIENT_KEY'),
   rejectUnauthorized: true,
   // Only needed when the broker runs without mTLS (mqtt_users.json).
-  username: process.env.MQTT_USERNAME || undefined,
-  password: process.env.MQTT_PASSWORD || undefined,
+  username: config.mqtt.username,
+  password: config.mqtt.password,
   clean: true,
-  reconnectPeriod: 5000,
-  connectTimeout: 10000
+  reconnectPeriod: config.mqtt.reconnectPeriodMs,
+  connectTimeout: config.mqtt.connectTimeoutMs
 };
 
 var client = mqtt.connect('mqtts://' + mqttHost + ':' + mqttPort, options);
 client.on('connect', function () {
   console.log('MQTT connected to ' + mqttHost + ':' + mqttPort + ' as ' + clientId);
-  client.subscribe(subscribeTopics, { qos: 1 }, function (err, granted) {
+  client.subscribe(subscribeTopics, { qos: config.mqtt.qos }, function (err, granted) {
     if (err) {
       console.error('MQTT subscribe failed:', err.message);
       return;
@@ -125,13 +139,14 @@ function flushBlock(block) {
     })
     .catch(function (err) {
       console.error('Could not save MQTT block:', err);
+      if (isFatalDbError(err)) process.exit(1);
       setTimeout(function () {
         flushBlock(block);
-      }, 1000);
+      }, config.buffer.retryDelayMs);
     });
 }
 
-setInterval(function () {
+var flushTimer = setInterval(function () {
   var nextBlock = activeBlock === 0 ? 1 : 0;
   var currentBlock = blocks[activeBlock];
 
@@ -143,9 +158,43 @@ setInterval(function () {
   activeBlock = nextBlock;
   blocks[activeBlock].status = 'active';
   flushBlock(currentBlock);
-}, 1000);
+}, config.buffer.flushIntervalMs);
 
+// SIGINT / SIGTERM: stop receiving, write the buffered messages, close the database
+// (releases the embedded engine's files / lock), then exit.
+var stopping = false;
+function shutdown(signal) {
+  if (stopping) return;
+  stopping = true;
+  console.log(signal + ' received: saving buffered MQTT messages before exit');
+  clearInterval(flushTimer);
+  client.end(false);
 
-
-
-
+  var deadline = Date.now() + config.buffer.shutdownTimeoutMs;
+  (function waitForFlushes() {
+    var busy = blocks.some(function (block) { return block.status === 'flushing'; });
+    if (busy && Date.now() < deadline) {
+      setTimeout(waitForFlushes, 100);
+      return;
+    }
+    var rest = blocks[activeBlock].memory;
+    blocks[activeBlock].memory = [];
+    var lost = blocks.reduce(function (count, block) {
+      return count + (block.status === 'flushing' ? block.memory.length : 0);
+    }, 0);
+    var save = rest.length ? SensorData.insertMany(rest, { ordered: false }) : Promise.resolve();
+    save.catch(function (err) {
+      lost += rest.length;
+      console.error('Could not save MQTT block:', err);
+    }).then(function () {
+      if (lost) console.error(lost + ' MQTT messages were not saved');
+      return mongoose.disconnect();
+    }).catch(function (err) {
+      console.error('Database close failed:', err);
+    }).then(function () {
+      process.exit(lost ? 1 : 0);
+    });
+  })();
+}
+process.on('SIGINT', function () { shutdown('SIGINT'); });
+process.on('SIGTERM', function () { shutdown('SIGTERM'); });

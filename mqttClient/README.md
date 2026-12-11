@@ -25,6 +25,10 @@ Khi nhận được bản tin có cấu trúc như trên thì sẽ được tạ
 
 Chạy: node LissenAndReply.js
 
+Database chọn bằng DB_DRIVER trong .env: mongodb (mặc định) hoặc database nhúng
+(sqlite_json1, sqlite, lmdb, rocksdb, nedb) qua packages/db-adapter, không cần MongoDB server.
+Mọi cấu hình đọc từ mqttClient/.env (xem .env.sample, mục 1, 2 và 5), dù chạy từ thư mục nào.
+
 Kết nối tới mqttBroker/MqttBroker1885.js bằng MQTTS + mTLS với chứng chỉ ECDSA P-256 của clientId
 iot_data_logger (đã đăng ký trong mqtt_device_certs.json và mqtt_acl.json). Cấu hình trong .env:
 
