@@ -48,6 +48,7 @@
     "morgan": "^1.9.1",
     "mqtt": "^4.2.8",
     "mongodb": "^6.18.0",
+    "db-adapter": "file:../packages/db-adapter",
     "multer": "^1.4.2",
     "mysql": "^2.18.1",
     "nodemailer": "^6.8.0",

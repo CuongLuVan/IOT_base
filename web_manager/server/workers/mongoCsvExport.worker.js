@@ -24,7 +24,7 @@ function writeLine(stream, text) {
 
 async function run() {
   const { query, outputPath, mongoUri } = workerData;
-  const { MongoClient } = require('mongodb');
+  const { MongoClient } = require('db-adapter');
   const client = new MongoClient(mongoUri);
   let stream;
   try {

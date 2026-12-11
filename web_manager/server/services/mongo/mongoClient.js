@@ -1,12 +1,14 @@
 let client;
 let connecting;
 
+// db-adapter: DB_DRIVER=mongodb (default) gives the official MongoDB driver; sqlite,
+// sqlite_json1, lmdb, rocksdb, nedb give the same API over an embedded database (DB_PATH).
 function getMongoClientClass() {
   try {
-    return require('mongodb').MongoClient;
+    return require('db-adapter').MongoClient;
   } catch (error) {
     if (error.code === 'MODULE_NOT_FOUND') {
-      throw new Error('MongoDB driver is missing. Run: yarn add mongodb');
+      throw new Error('db-adapter is missing. Run: yarn add file:../packages/db-adapter');
     }
     throw error;
   }
@@ -14,6 +16,8 @@ function getMongoClientClass() {
 
 function getMongoUri() {
   if (!process.env.MONGODB_URI) {
+    // Embedded engines only read the database name (MONGODB_DB is used by the data sources).
+    if (process.env.DB_DRIVER && process.env.DB_DRIVER !== 'mongodb') return 'mongodb://embedded/';
     throw new Error('MONGODB_URI is not configured');
   }
   return process.env.MONGODB_URI;
