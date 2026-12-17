@@ -184,4 +184,13 @@ async function threshold(device, command) {
   };
 }
 
-module.exports = { list, send, onTimer, countdown, threshold };
+// Relay policy (firmware docs/Relay.md): {"com":17,...} interlock / power-on,
+// {"com":18,...} cycle timer -> {"rc":17|18,"rs","il","dt","pm","pk","cy"}.
+async function relayPolicy(device, command) {
+  const reply = await request(device, command, (data) => data.rc === command.com && Array.isArray(data.il));
+  return { result: toResult(reply), interlock: reply.il, deadMs: reply.dt, powerMode: reply.pm, powerMask: reply.pk,
+    cycles: Array.isArray(reply.cy) ? reply.cy.map((c) => ({ mask: c[0], onSeconds: c[1], offSeconds: c[2], enabled: c[3] === 1 })) : [] };
+}
+
+// request: generic command + reply wait, also used by device pairing (services/deviceAccess).
+module.exports = { list, send, onTimer, countdown, threshold, request, relayPolicy };

@@ -77,6 +77,23 @@
     .countdown-running{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;margin-bottom:14px}
     .countdown-left{font-size:32px;font-weight:650;color:var(--accent);font-variant-numeric:tabular-nums}
     [hidden]{display:none !important}
+    .device.selected{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}
+    .member{display:flex;align-items:center;justify-content:space-between;gap:10px;border:1px solid var(--border);border-radius:10px;padding:8px 12px;margin-bottom:8px}
+    .token{font-family:Consolas,monospace;background:var(--panel);border:1px solid var(--border);border-radius:7px;padding:8px 10px;overflow-wrap:anywhere;user-select:all}
+    textarea{background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:8px 10px;font:13px Consolas,monospace;width:100%;min-height:90px}
+    table.mini{border-collapse:collapse;width:100%;font-size:14px}
+    table.mini td,table.mini th{border-bottom:1px solid var(--border);padding:6px 8px;text-align:left}
+    #detailEmpty{display:none}
+    /* PC: device list on the left, control of the selected device on the right. */
+    @media(min-width:1000px){
+      header{padding:15px 24px}
+      main{max-width:1440px;display:grid;grid-template-columns:340px minmax(0,1fr);gap:20px;align-items:start;padding:0 24px}
+      #notice{grid-column:1/-1}
+      #listView,#listView[hidden]{display:block !important;position:sticky;top:16px;max-height:calc(100vh - 32px);overflow:auto;padding-right:4px}
+      #listView .grid{grid-template-columns:1fr;gap:10px}
+      #backBtn{display:none}
+      #detailEmpty:not([hidden]){display:block}
+    }
     @media(max-width:650px){header{padding:14px 16px}dl{grid-template-columns:1fr}dt{margin-top:6px}.schedule{flex-wrap:wrap}.schedule .actions{width:100%;justify-content:flex-end}}
   </style>
 </head>
@@ -84,7 +101,10 @@
   <header>
     <h1>Điều khiển thiết bị</h1>
     <div class="links">
-      <a class="link" href="/mqtt/device/wifi">+ Thêm thiết bị</a>
+      <button type="button" id="pairOpenBtn" class="primary">+ Thêm thiết bị</button>
+      <button type="button" id="acceptOpenBtn">Nhận lời mời</button>
+      <button type="button" id="mqttsOpenBtn">MQTTS trực tiếp</button>
+      <a class="link" href="/mqtt/device/wifi">Cài WiFi cho thiết bị</a>
       <a class="link" href="/mqtt">MQTT Control Panel</a>
     </div>
   </header>
@@ -94,6 +114,8 @@
     <section id="listView">
       <div id="deviceGrid" class="grid"><div class="empty">Đang tải danh sách thiết bị…</div></div>
     </section>
+
+    <section id="detailEmpty" class="empty">Chọn một thiết bị ở danh sách bên trái để điều khiển.</section>
 
     <section id="detailView" hidden>
       <div class="row" style="margin-bottom:16px">
@@ -214,6 +236,67 @@
           <div id="scheduleList" class="schedule-list"></div>
         </div>
       </div>
+      <div class="card" id="relayCard">
+        <div class="title row"><span>Relay nâng cao</span><button type="button" id="relayReloadBtn" class="small">Tải lại</button></div>
+        <div class="body">
+          <p class="meta" style="margin-top:0">Lưu trên thiết bị (firmware docs/Relay.md). Interlock: hai kênh cùng nhóm không bao giờ bật cùng lúc, kênh bật sau cùng thắng.</p>
+          <form id="relayForm" novalidate>
+            <div class="inline" style="margin-bottom:10px">
+              <label class="check"><input type="checkbox" id="relayInterlock"> Interlock kênh 1 ↔ 2</label>
+              <label class="meta" for="relayDead">Thời gian chết (ms)</label>
+              <input type="number" id="relayDead" min="0" max="10000" step="50" value="0" style="width:100px">
+            </div>
+            <div class="inline" style="margin-bottom:10px">
+              <label class="meta" for="relayPower">Khi có điện trở lại</label>
+              <select id="relayPower"><option value="0">Tắt hết</option><option value="1">Bật kênh đã chọn</option><option value="2">Khôi phục trạng thái trước</option></select>
+              <span id="relayPowerMask" class="segmented"></span>
+            </div>
+            <div id="relayCycles"></div>
+            <div class="dialog-actions"><button type="submit" id="relaySaveBtn" class="primary">Lưu relay</button></div>
+          </form>
+          <p id="relayHint" class="meta" style="margin-bottom:0"></p>
+        </div>
+      </div>
+      <div class="card" id="energyCard">
+        <div class="title row"><span>Điện năng</span><button type="button" id="energyReloadBtn" class="small">Tải lại</button></div>
+        <div class="body">
+          <div id="energyBox" class="sensors"></div>
+          <div id="energyAlerts" style="margin-top:12px"></div>
+          <details id="energySettingsBox" style="margin-top:12px">
+            <summary class="meta">Ngưỡng cảnh báo và biểu giá</summary>
+            <form id="energyForm" novalidate style="display:flex;flex-direction:column;gap:10px;margin-top:10px">
+              <div class="inline">
+                <label class="meta">Công suất tối đa (W) <input type="number" id="enMaxPower" min="1" style="width:100px"></label>
+                <label class="meta">Dòng tối đa (A) <input type="number" id="enMaxCurrent" min="0.1" step="0.1" style="width:90px"></label>
+                <label class="meta">Điện áp (V) <input type="number" id="enMinVoltage" min="1" style="width:80px"> – <input type="number" id="enMaxVoltage" min="1" style="width:80px"></label>
+                <label class="meta">kWh/ngày <input type="number" id="enDaily" min="0.1" step="0.1" style="width:90px"></label>
+              </div>
+              <label class="meta" for="enTariff">Biểu giá (JSON, docs/Energy.md)</label>
+              <textarea id="enTariff" spellcheck="false"></textarea>
+              <div class="dialog-actions"><button type="submit" class="primary">Lưu</button></div>
+            </form>
+          </details>
+          <p id="energyHint" class="meta" style="margin-bottom:0"></p>
+        </div>
+      </div>
+      <div class="card" id="shareCard">
+        <div class="title row"><span>Chia sẻ</span><span id="shareRole" class="meta"></span></div>
+        <div class="body">
+          <div id="shareMembers"></div>
+          <form id="inviteForm" class="inline" novalidate style="margin-top:10px">
+            <select id="inviteRole" aria-label="Vai trò"><option value="view">Chỉ xem</option><option value="control" selected>Điều khiển</option><option value="manager">Quản lý</option></select>
+            <input type="text" id="inviteHint" placeholder="Ghi chú (tên người nhận)" maxlength="120" style="width:200px">
+            <button type="submit" class="small primary">Tạo lời mời</button>
+            <button type="button" id="transferBtn" class="small danger">Chuyển quyền sở hữu…</button>
+          </form>
+          <div id="inviteResult" hidden style="margin-top:10px">
+            <p class="meta" style="margin:0 0 6px">Gửi mã này cho người nhận (chỉ hiện một lần). Họ bấm “Nhận lời mời” và dán mã:</p>
+            <div id="inviteToken" class="token"></div>
+          </div>
+          <div class="row" style="margin-top:10px"><span class="meta" id="leaveHint"></span><button type="button" id="leaveBtn" class="small danger" hidden>Rời thiết bị</button></div>
+          <p id="shareHint" class="meta" style="margin-bottom:0"></p>
+        </div>
+      </div>
       <div class="card">
         <div class="title">Thông tin thiết bị</div>
         <div class="body"><dl id="detailInfo"></dl></div>
@@ -323,7 +406,51 @@
     </form>
   </dialog>
 
+  <dialog id="pairDialog" aria-labelledby="pairTitle">
+    <form id="pairForm" method="dialog" novalidate>
+      <h2 id="pairTitle">Thêm thiết bị</h2>
+      <p class="meta" style="margin:0">Thiết bị phải đang online. Máy chủ gửi lệnh trạng thái kèm mật khẩu; chỉ khi thiết bị trả lời đúng thì nó mới thuộc tài khoản của bạn. Chưa cài WiFi? Dùng “Cài WiFi cho thiết bị” trước.</p>
+      <div class="field"><label for="pairId">Client ID của thiết bị</label><input id="pairId" required autocomplete="off" placeholder="device_iot1"></div>
+      <div class="inline">
+        <div class="field"><label for="pairPub">Topic publish</label><input id="pairPub" autocomplete="off" placeholder="pub_c/device_iot1"></div>
+        <div class="field"><label for="pairSub">Topic subscribe</label><input id="pairSub" autocomplete="off" placeholder="sub_c/device_iot1"></div>
+      </div>
+      <div class="field"><label for="pairPass">Mật khẩu thiết bị (pa)</label><input id="pairPass" type="password" autocomplete="new-password"></div>
+      <div class="field"><label for="pairName">Tên hiển thị</label><input id="pairName" maxlength="100"></div>
+      <div class="field"><label for="pairRoom">Phòng (ID, tùy chọn)</label><input id="pairRoom" type="number" min="1" style="width:120px"></div>
+      <div id="pairError" class="dialog-error"></div>
+      <div class="dialog-actions"><button type="button" data-close>Hủy</button><button type="submit" id="pairSubmit" class="primary">Ghép nối</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="acceptDialog" aria-labelledby="acceptTitle">
+    <form id="acceptForm" method="dialog" novalidate>
+      <h2 id="acceptTitle">Nhận lời mời</h2>
+      <div class="field"><label for="acceptToken">Mã lời mời</label><input id="acceptToken" required autocomplete="off"></div>
+      <div id="acceptError" class="dialog-error"></div>
+      <div class="dialog-actions"><button type="button" data-close>Hủy</button><button type="submit" class="primary">Nhận</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="mqttsDialog" aria-labelledby="mqttsTitle">
+    <form id="mqttsForm" method="dialog" novalidate>
+      <h2 id="mqttsTitle">Kết nối MQTTS trực tiếp</h2>
+      <p class="meta" style="margin:0">Cấp chứng chỉ client cho tài khoản này. Với nó, bạn publish/subscribe thẳng tới broker (không qua API): subscribe <code>pub_c/&lt;id&gt;</code> của mọi thiết bị được xem, publish <code>sub_c/&lt;id&gt;</code> của thiết bị được điều khiển. Mỗi bản tin JSON cần <code>timestamp</code> + <code>nonce</code>, và lệnh cần <code>pa</code>.</p>
+      <label class="check"><input type="checkbox" id="mqttsRotate"> Cấp lại (chứng chỉ cũ ngừng hoạt động)</label>
+      <div id="mqttsResult" hidden>
+        <div class="field"><span class="label">Client ID</span><div id="mqttsClientId" class="token"></div></div>
+        <div class="field"><span class="label">CA</span><textarea id="mqttsCa" readonly></textarea></div>
+        <div class="field"><span class="label">Chứng chỉ</span><textarea id="mqttsCert" readonly></textarea></div>
+        <div class="field"><span class="label">Khóa riêng (lưu ngay, không hiển thị lại)</span><textarea id="mqttsKey" readonly></textarea></div>
+      </div>
+      <div id="mqttsError" class="dialog-error"></div>
+      <div class="dialog-actions"><button type="button" id="mqttsSyncBtn">Đồng bộ ACL</button><button type="button" data-close>Đóng</button><button type="submit" id="mqttsSubmit" class="primary">Cấp chứng chỉ</button></div>
+    </form>
+  </dialog>
+
+  <script src="/js/lanSession.js"></script>
   <script>
+    const ROLE_LABELS = {owner: 'chủ sở hữu', manager: 'quản lý', control: 'điều khiển', view: 'chỉ xem'};
     // Admin and customer portals keep their access token under these keys.
     const TOKEN_KEYS = ['token', 'customer_access_token'];
     const POLL_INTERVAL_MS = 3000;
@@ -417,14 +544,15 @@
         return;
       }
       devices.forEach(function(device) {
-        const card = el('button', 'device');
+        const card = el('button', 'device' + (device.mqtt_microservice_id === selectedId ? ' selected' : ''));
         card.type = 'button';
+        if (device.role) card.dataset.role = device.role;
         card.addEventListener('click', function() { openDetail(device.mqtt_microservice_id); });
         const top = el('div', 'row');
         top.appendChild(el('span', 'name', device.content || device.mqtt_id));
         top.appendChild(stateBadge(device));
         card.appendChild(top);
-        card.appendChild(el('div', 'meta', 'ID: ' + device.mqtt_id));
+        card.appendChild(el('div', 'meta', 'ID: ' + device.mqtt_id + (device.role && device.role !== 'owner' ? ' · được chia sẻ (' + (ROLE_LABELS[device.role] || device.role) + ')' : '')));
         const seen = el('div', 'meta ' + (isOnline(device) ? 'online' : 'offline'), lastSeenText(device));
         card.appendChild(seen);
         if (deviceRoute(device) === 'lan') card.appendChild(el('div', 'meta', '🔌 Qua ' + routeText(device)));
@@ -540,7 +668,10 @@
       selectedId = id;
       document.getElementById('listView').hidden = true;
       document.getElementById('detailView').hidden = false;
+      document.getElementById('detailEmpty').hidden = true;
       renderDetail();
+      if (splitQuery.matches) renderList();
+      if (window.deviceHub) window.deviceHub.onOpen(id);
       resetSchedules();
       loadSchedules();
       resetOnTimer();
@@ -549,7 +680,7 @@
       loadCountdown();
       thresholdState.error = null;
       loadThresholds();
-      window.scrollTo(0, 0);
+      if (!splitQuery.matches) window.scrollTo(0, 0);
     }
 
     function closeDetail() {
@@ -560,6 +691,7 @@
       });
       document.getElementById('detailView').hidden = true;
       document.getElementById('listView').hidden = false;
+      document.getElementById('detailEmpty').hidden = false;
       renderList();
     }
 
@@ -1757,9 +1889,12 @@
       return 'LAN' + (ip ? ' · ' + ip : '');
     }
 
+    const splitQuery = window.matchMedia('(min-width: 1000px)');
     function renderCurrentView() {
       if (selectedId != null) renderDetail();
-      else renderList();
+      // On PC the list stays visible next to the detail.
+      if (selectedId == null || splitQuery.matches) renderList();
+      document.getElementById('detailEmpty').hidden = selectedId != null;
     }
 
     // ---- Device replies, read here exactly like deviceStatusService does.
@@ -1845,6 +1980,50 @@
       }
     }
 
+    // LAN session (firmware LanSession.cpp, public/js/lanSession.js): login with an
+    // HMAC proof, then every command is signed; the password is not sent again.
+    // Returns null when the firmware has no sessions (404): the caller uses POST /lan.
+    const lanSessionSupport = {}; // id -> false after a 404
+    const lanSessionClients = {}; // id -> {ip, password, client}
+    async function lanSessionRequest(device, ip, command) {
+      const id = device.mqtt_microservice_id;
+      let entry = lanSessionClients[id];
+      if (!entry || entry.ip !== ip || entry.password !== device.mqtt_pass) {
+        entry = lanSessionClients[id] = {ip: ip, password: device.mqtt_pass, client: window.LanSession.create({
+          ip: ip,
+          password: device.mqtt_pass,
+          post: async function(url, body) {
+            const abort = new AbortController();
+            const timer = setTimeout(function() { abort.abort(); }, LAN_TIMEOUT_MS);
+            try {
+              const response = await fetch(url, {method: 'POST', headers: {'Content-Type': 'text/plain'}, body: JSON.stringify(body),
+                signal: abort.signal, cache: 'no-store', targetAddressSpace: 'local'});
+              return {status: response.status, body: await response.json().catch(function() { return {}; })};
+            } finally {
+              clearTimeout(timer);
+            }
+          },
+        })};
+      }
+      try {
+        const result = await entry.client.send(command);
+        rememberLanIp(id, result.ip);
+        lanSessionSupport[id] = true;
+        return result.data;
+      } catch (error) {
+        if (error.status === 404 && !lanSessionSupport[id]) { lanSessionSupport[id] = false; return null; }
+        let reason;
+        if (error.status === 403) reason = 'sai mật khẩu thiết bị (mqtt_pass khác mật khẩu đã cài trên thiết bị)';
+        else if (error.status === 429) reason = 'thiết bị tạm khóa vì nhập sai nhiều lần, thử lại sau ' + (error.retry || '?') + ' giây';
+        else if (error.status === 422) reason = 'thiết bị không chấp nhận lệnh';
+        else if (error.status) reason = error.message;
+        else reason = error.name === 'AbortError' ? 'hết thời gian chờ ' + LAN_TIMEOUT_MS / 1000 + ' giây' : 'máy này không kết nối được' +
+          (location.protocol === 'https:' ? ' (trang đang mở bằng HTTPS: trình duyệt có thể chặn gọi http tới thiết bị)' : '');
+        lanErrors[id] = 'Không gọi được thiết bị ' + ip + ' qua phiên LAN: ' + reason + '.';
+        throw new Error(lanErrors[id]);
+      }
+    }
+
     // POST {"data":command} to the device; returns its replies (the messages
     // it would have published over MQTT).
     async function lanRequest(device, command) {
@@ -1852,6 +2031,15 @@
       const ip = lanInfo(device).ip;
       if (!ip) {
         throw new Error('Chưa biết IP LAN của thiết bị: kết nối MQTT một lần để thiết bị báo IP, hoặc nhập IP ở mục Kết nối.');
+      }
+      if (device.mqtt_pass && lanSessionSupport[id] !== false && window.LanSession) {
+        const replies = await lanSessionRequest(device, ip, command);
+        if (replies) {
+          delete lanErrors[id];
+          replies.forEach(function(reply) { applyLanReply(id, reply); });
+          showLanStatus(id);
+          return replies;
+        }
       }
       const abort = new AbortController();
       const timer = setTimeout(function() { abort.abort(); }, LAN_TIMEOUT_MS);
@@ -2227,6 +2415,321 @@
     setupThresholds();
     setInterval(function() { if (!document.hidden) loadStatus(); }, POLL_INTERVAL_MS);
     loadStatus();
+  </script>
+  <script>
+    // ---- Pairing, sharing, relay policy, energy, MQTTS (docs/DeviceAccess.md, docs/Energy.md,
+    // firmware docs/Relay.md). Uses api()/el()/devices/selectedId of the script above.
+    (function() {
+      const ROLE_RANK = {view: 1, control: 2, manager: 3, owner: 4};
+      const atLeast = function(role, min) { return (ROLE_RANK[role] || 4) >= ROLE_RANK[min]; };
+      async function apiAt(base, path, body) {
+        const token = authToken();
+        if (!token) throw new Error('Chưa đăng nhập.');
+        const response = await fetch('/api/' + base + '/' + path, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token},
+          body: JSON.stringify(body || {})
+        });
+        const data = await response.json().catch(function() { return {}; });
+        if (!response.ok) throw new Error(typeof data.error === 'string' ? data.error : 'HTTP ' + response.status);
+        return data;
+      }
+      const $ = function(id) { return document.getElementById(id); };
+      function hint(id, text, error) { const n = $(id); n.textContent = text || ''; n.style.color = error ? 'var(--danger)' : ''; }
+      function dialogError(id, text) { const n = $(id); n.textContent = text || ''; n.style.display = text ? 'block' : 'none'; }
+      document.querySelectorAll('dialog [data-close]').forEach(function(b) { b.addEventListener('click', function() { b.closest('dialog').close(); }); });
+      const current = function() { return selectedDevice(); };
+      const role = function(d) { return (d && d.role) || 'owner'; };
+
+      // ---- add device (ownership proof) ----
+      $('pairOpenBtn').addEventListener('click', function() { dialogError('pairError'); $('pairForm').reset(); $('pairDialog').showModal(); });
+      $('pairId').addEventListener('input', function() {
+        const v = $('pairId').value.trim();
+        $('pairPub').placeholder = 'pub_c/' + (v || 'device_iot1');
+        $('pairSub').placeholder = 'sub_c/' + (v || 'device_iot1');
+      });
+      $('pairForm').addEventListener('submit', async function(e) {
+        e.preventDefault();
+        const id = $('pairId').value.trim();
+        if (!id) return dialogError('pairError', 'Nhập client ID.');
+        const body = {mqtt_id: id, mqtt_pub: $('pairPub').value.trim() || 'pub_c/' + id, mqtt_sub: $('pairSub').value.trim() || 'sub_c/' + id,
+          mqtt_pass: $('pairPass').value, content: $('pairName').value.trim() || id};
+        if ($('pairRoom').value) body.room_id = Number($('pairRoom').value);
+        $('pairSubmit').disabled = true;
+        dialogError('pairError', '');
+        try {
+          const r = await apiAt('device-access', 'pair', body);
+          $('pairDialog').close();
+          let text = 'Đã ghép nối thiết bị ' + id + '.';
+          if (r.room && !r.room.assigned) text += ' Chưa gán được phòng.';
+          if (r.broker && r.broker.synced === false) text += ' ACL broker chưa cập nhật (' + (r.broker.error || 'MQTT_CERTS chưa cấu hình') + ').';
+          showNotice(text, 'ok');
+          await loadStatus();
+          openDetail(r.mqtt_microservice_id);
+        } catch (error) {
+          dialogError('pairError', error.message + (/thời gian|respond|504/i.test(error.message) ? ' Kiểm tra thiết bị đang online và topic đúng.' : ''));
+        } finally {
+          $('pairSubmit').disabled = false;
+        }
+      });
+
+      // ---- accept invitation ----
+      $('acceptOpenBtn').addEventListener('click', function() { dialogError('acceptError'); $('acceptForm').reset(); $('acceptDialog').showModal(); });
+      $('acceptForm').addEventListener('submit', async function(e) {
+        e.preventDefault();
+        try {
+          const r = await apiAt('device-access', 'accept', {token: $('acceptToken').value.trim()});
+          $('acceptDialog').close();
+          showNotice('Đã nhận quyền ' + (ROLE_LABELS[r.role] || r.role) + ' trên thiết bị.', 'ok');
+          await loadStatus();
+          if (r.mqtt_microservice_id) openDetail(r.mqtt_microservice_id);
+        } catch (error) { dialogError('acceptError', error.message); }
+      });
+
+      // ---- direct MQTTS ----
+      $('mqttsOpenBtn').addEventListener('click', function() { dialogError('mqttsError'); $('mqttsResult').hidden = true; $('mqttsDialog').showModal(); });
+      $('mqttsForm').addEventListener('submit', async function(e) {
+        e.preventDefault();
+        $('mqttsSubmit').disabled = true;
+        try {
+          const r = await apiAt('device-access', 'mqtt-credentials', {rotate: $('mqttsRotate').checked});
+          $('mqttsClientId').textContent = r.clientId;
+          $('mqttsCa').value = r.caCertificate || '';
+          $('mqttsCert').value = r.certificate || '';
+          $('mqttsKey').value = r.privateKey || '';
+          $('mqttsResult').hidden = false;
+          dialogError('mqttsError', r.broker && r.broker.synced === false ? 'Chứng chỉ đã cấp nhưng ACL chưa đồng bộ: ' + (r.broker.error || '') : '');
+        } catch (error) { dialogError('mqttsError', error.message); } finally { $('mqttsSubmit').disabled = false; }
+      });
+      $('mqttsSyncBtn').addEventListener('click', async function() {
+        try { const r = await apiAt('device-access', 'broker-sync', {}); dialogError('mqttsError', r.synced === false ? 'Chưa đồng bộ: ' + (r.error || '') : ''); if (r.synced !== false) showNotice('Đã đồng bộ ACL broker.', 'ok'); }
+        catch (error) { dialogError('mqttsError', error.message); }
+      });
+
+      // ---- sharing ----
+      async function loadShare(device) {
+        const r = role(device);
+        $('shareRole').textContent = 'Quyền của bạn: ' + (ROLE_LABELS[r] || r);
+        $('inviteForm').hidden = !atLeast(r, 'manager');
+        $('transferBtn').hidden = r !== 'owner';
+        $('leaveBtn').hidden = r === 'owner';
+        $('inviteResult').hidden = true;
+        $('shareMembers').replaceChildren();
+        hint('shareHint', '');
+        if (!atLeast(r, 'manager')) { hint('shareHint', 'Chỉ chủ sở hữu hoặc quản lý xem được danh sách chia sẻ.'); return; }
+        try {
+          const data = await apiAt('device-access', 'members', {mqtt_microservice_id: device.mqtt_microservice_id});
+          if (selectedId !== device.mqtt_microservice_id) return;
+          data.members.forEach(function(m) {
+            const row = el('div', 'member');
+            row.appendChild(el('span', null, m.account_key + ' · ' + (ROLE_LABELS[m.role] || m.role)));
+            if (m.role !== 'owner') {
+              const b = el('button', 'small danger', 'Thu hồi');
+              b.type = 'button';
+              b.addEventListener('click', async function() {
+                if (!confirm('Thu hồi quyền của ' + m.account_key + '?')) return;
+                try { await apiAt('device-access', 'revoke', {mqtt_microservice_id: device.mqtt_microservice_id, account_key: m.account_key}); loadShare(device); }
+                catch (error) { hint('shareHint', error.message, true); }
+              });
+              row.appendChild(b);
+            }
+            $('shareMembers').appendChild(row);
+          });
+          data.invitations.forEach(function(inv) {
+            const row = el('div', 'member');
+            row.appendChild(el('span', 'meta', 'Lời mời ' + (inv.role === 'owner' ? 'chuyển sở hữu' : ROLE_LABELS[inv.role]) + (inv.invitee_hint ? ' · ' + inv.invitee_hint : '') +
+              ' · hết hạn ' + new Date(inv.expires_at).toLocaleDateString('vi-VN')));
+            const b = el('button', 'small', 'Hủy');
+            b.type = 'button';
+            b.addEventListener('click', async function() {
+              try { await apiAt('device-access', 'invite/cancel', {device_invitation_id: inv.device_invitation_id}); loadShare(device); }
+              catch (error) { hint('shareHint', error.message, true); }
+            });
+            row.appendChild(b);
+            $('shareMembers').appendChild(row);
+          });
+        } catch (error) { hint('shareHint', error.message, true); }
+      }
+      function showToken(r) { $('inviteToken').textContent = r.token; $('inviteResult').hidden = false; }
+      $('inviteForm').addEventListener('submit', async function(e) {
+        e.preventDefault();
+        const d = current(); if (!d) return;
+        try {
+          const r = await apiAt('device-access', 'invite', {mqtt_microservice_id: d.mqtt_microservice_id, role: $('inviteRole').value, invitee_hint: $('inviteHint').value.trim()});
+          await loadShare(d); showToken(r);
+        } catch (error) { hint('shareHint', error.message, true); }
+      });
+      $('transferBtn').addEventListener('click', async function() {
+        const d = current(); if (!d) return;
+        if (!confirm('Tạo mã chuyển quyền sở hữu? Khi người nhận chấp nhận, bạn mất toàn bộ quyền trên thiết bị này.')) return;
+        try { const r = await apiAt('device-access', 'transfer', {mqtt_microservice_id: d.mqtt_microservice_id, invitee_hint: $('inviteHint').value.trim()}); await loadShare(d); showToken(r); }
+        catch (error) { hint('shareHint', error.message, true); }
+      });
+      $('leaveBtn').addEventListener('click', async function() {
+        const d = current(); if (!d || !confirm('Rời thiết bị này? Bạn sẽ không còn thấy nó.')) return;
+        try { await apiAt('device-access', 'leave', {mqtt_microservice_id: d.mqtt_microservice_id}); closeDetail(); await loadStatus(); }
+        catch (error) { hint('shareHint', error.message, true); }
+      });
+
+      // ---- relay policy (com 17 / 18) ----
+      let relay = null;
+      function channelsOf(d) { return d && d.status ? d.status.channels : 1; }
+      function maskChips(container, mask, channels, prefix) {
+        container.replaceChildren();
+        for (let n = 1; n <= channels; n++) {
+          const b = el('button', 'chip small', 'K' + n);
+          b.type = 'button';
+          b.dataset.bit = String(1 << (n - 1));
+          b.setAttribute('aria-pressed', mask & (1 << (n - 1)) ? 'true' : 'false');
+          b.setAttribute('aria-label', prefix + ' kênh ' + n);
+          b.addEventListener('click', function() { b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') === 'true' ? 'false' : 'true'); });
+          container.appendChild(b);
+        }
+      }
+      function readMask(container) {
+        let m = 0;
+        container.querySelectorAll('[aria-pressed="true"]').forEach(function(b) { m |= Number(b.dataset.bit); });
+        return m;
+      }
+      function renderRelay(d) {
+        const ch = channelsOf(d);
+        const canEdit = atLeast(role(d), 'control');
+        $('relayInterlock').closest('.inline').hidden = ch < 2;
+        $('relaySaveBtn').disabled = !canEdit || !relay;
+        if (!relay) return;
+        $('relayInterlock').checked = relay.interlock.some(function(m) { return (m & 3) === 3; });
+        $('relayDead').value = relay.deadMs || 0;
+        $('relayPower').value = String(relay.powerMode || 0);
+        maskChips($('relayPowerMask'), relay.powerMask || 0, ch, 'Bật khi có điện');
+        $('relayPowerMask').hidden = $('relayPower').value !== '1';
+        const box = $('relayCycles');
+        box.replaceChildren();
+        relay.cycles.forEach(function(c, i) {
+          const row = el('div', 'inline');
+          row.style.marginBottom = '8px';
+          row.dataset.cycle = String(i + 1);
+          const en = el('input'); en.type = 'checkbox'; en.checked = c.enabled; en.className = 'cy-en';
+          const lab = el('label', 'check'); lab.appendChild(en); lab.appendChild(document.createTextNode(' Hẹn giờ lặp ' + (i + 1)));
+          row.appendChild(lab);
+          const chips = el('span', 'segmented cy-mask'); maskChips(chips, c.mask, ch, 'Hẹn giờ lặp ' + (i + 1)); row.appendChild(chips);
+          [['Bật (giây)', 'cy-on', c.onSeconds || 600], ['Tắt (giây)', 'cy-off', c.offSeconds || 1800]].forEach(function(f) {
+            const l = el('label', 'meta', f[0] + ' ');
+            const input = el('input'); input.type = 'number'; input.min = '1'; input.max = '86400'; input.value = String(f[2]); input.className = f[1]; input.style.width = '100px';
+            l.appendChild(input); row.appendChild(l);
+          });
+          box.appendChild(row);
+        });
+      }
+      $('relayPower').addEventListener('change', function() { $('relayPowerMask').hidden = $('relayPower').value !== '1'; });
+      async function relayCall(d, body) {
+        const r = await api('relayPolicyMqtt', Object.assign({mqtt_microservice_id: d.mqtt_microservice_id}, body));
+        relay = r;
+        if (r.result && r.result.status !== 'OK') throw new Error('Thiết bị từ chối: ' + (r.result.message || r.result.status));
+        return r;
+      }
+      async function loadRelay(d) {
+        relay = null;
+        hint('relayHint', 'Đang đọc…');
+        renderRelay(d);
+        try {
+          await relayCall(d, {com: 17});
+          if (selectedId !== d.mqtt_microservice_id) return;
+          hint('relayHint', '');
+          renderRelay(d);
+        } catch (error) {
+          hint('relayHint', 'Không đọc được cài đặt relay: ' + error.message + ' (firmware cần hỗ trợ com 17/18).', true);
+        }
+      }
+      $('relayReloadBtn').addEventListener('click', function() { const d = current(); if (d) loadRelay(d); });
+      $('relayForm').addEventListener('submit', async function(e) {
+        e.preventDefault();
+        const d = current(); if (!d || !relay) return;
+        $('relaySaveBtn').disabled = true;
+        try {
+          const ch = channelsOf(d);
+          const il = ch >= 2 && $('relayInterlock').checked ? [3] : [];
+          await relayCall(d, {com: 17, il: il, dt: Number($('relayDead').value) || 0, pm: Number($('relayPower').value), pk: readMask($('relayPowerMask'))});
+          for (const row of $('relayCycles').children) {
+            const enabled = row.querySelector('.cy-en').checked;
+            const body = {com: 18, id: Number(row.dataset.cycle), en: enabled ? 1 : 0};
+            if (enabled) Object.assign(body, {po: readMask(row.querySelector('.cy-mask')), on: Number(row.querySelector('.cy-on').value), of: Number(row.querySelector('.cy-off').value)});
+            if (enabled && !body.po) throw new Error('Hẹn giờ lặp ' + body.id + ': chọn ít nhất một kênh.');
+            await relayCall(d, body);
+          }
+          hint('relayHint', 'Đã lưu trên thiết bị.');
+          renderRelay(d);
+        } catch (error) { hint('relayHint', error.message, true); } finally { $('relaySaveBtn').disabled = false; }
+      });
+
+      // ---- energy ----
+      const fmt = function(v, digits) { return v == null ? '–' : Number(v).toLocaleString('vi-VN', {maximumFractionDigits: digits}); };
+      async function loadEnergy(d) {
+        $('energyBox').replaceChildren();
+        $('energyAlerts').replaceChildren();
+        hint('energyHint', '');
+        const canEdit = atLeast(role(d), 'manager');
+        $('energySettingsBox').hidden = !canEdit;
+        try {
+          const id = d.mqtt_microservice_id;
+          const [latest, summary, alerts] = await Promise.all([
+            apiAt('energy', 'latest', {mqtt_microservice_id: id}),
+            apiAt('energy', 'summary', {mqtt_microservice_id: id}),
+            apiAt('energy', 'alerts', {mqtt_microservice_id: id}),
+          ]);
+          if (selectedId !== id) return;
+          if (!latest.latest) {
+            hint('energyHint', 'Chưa có số đo điện. Thiết bị cần phần cứng đo điện và firmware gửi "pw" (docs/Energy.md).');
+          } else {
+            const l = latest.latest;
+            [['Công suất', fmt(l.power, 0) + ' W'], ['Điện áp', fmt(l.voltage, 1) + ' V'], ['Dòng', fmt(l.current, 2) + ' A'],
+             ['Tháng này', fmt(summary.total.kwh, 2) + ' kWh'], ['Chi phí (gồm VAT)', fmt(summary.total.costWithVat, 0) + ' ' + summary.total.currency]]
+              .forEach(function(x) { const box = el('div', 'sensor'); box.appendChild(el('div', 'meta', x[0])); box.appendChild(el('div', 'value', x[1])); $('energyBox').appendChild(box); });
+            if (summary.tariff && summary.tariff.sample) hint('energyHint', 'Đang dùng biểu giá MẪU: nhập biểu giá hiện hành ở phần cài đặt để chi phí đúng.');
+          }
+          alerts.alerts.forEach(function(a) {
+            const row = el('div', 'member');
+            row.appendChild(el('span', 'danger', '⚠ ' + a.message + ' · ' + new Date(a.raised_at).toLocaleString('vi-VN')));
+            if (canEdit) {
+              const b = el('button', 'small', 'Đã xem'); b.type = 'button';
+              b.addEventListener('click', async function() { await apiAt('energy', 'alerts/ack', {mqtt_microservice_id: id, energy_alert_id: a.energy_alert_id}).catch(function() {}); loadEnergy(d); });
+              row.appendChild(b);
+            }
+            $('energyAlerts').appendChild(row);
+          });
+          const s = latest.settings || {};
+          $('enMaxPower').value = s.max_power_w || ''; $('enMaxCurrent').value = s.max_current || '';
+          $('enMinVoltage').value = s.min_voltage || ''; $('enMaxVoltage').value = s.max_voltage || ''; $('enDaily').value = s.daily_kwh_limit || '';
+          $('enTariff').value = JSON.stringify(s.tariff || null, null, 1);
+        } catch (error) { hint('energyHint', error.message, true); }
+      }
+      $('energyReloadBtn').addEventListener('click', function() { const d = current(); if (d) loadEnergy(d); });
+      $('energyForm').addEventListener('submit', async function(e) {
+        e.preventDefault();
+        const d = current(); if (!d) return;
+        try {
+          let tariff;
+          try { tariff = JSON.parse($('enTariff').value); } catch (_) { throw new Error('Biểu giá không phải JSON hợp lệ.'); }
+          if (tariff) delete tariff.sample;
+          const v = function(id) { return $(id).value === '' ? null : Number($(id).value); };
+          await apiAt('energy', 'settings', {mqtt_microservice_id: d.mqtt_microservice_id, max_power_w: v('enMaxPower'), max_current: v('enMaxCurrent'),
+            min_voltage: v('enMinVoltage'), max_voltage: v('enMaxVoltage'), daily_kwh_limit: v('enDaily'), tariff: tariff});
+          await loadEnergy(d);
+          hint('energyHint', 'Đã lưu.');
+        } catch (error) { hint('energyHint', error.message, true); }
+      });
+
+      window.deviceHub = {
+        onOpen: function(id) {
+          const d = devices.find(function(x) { return x.mqtt_microservice_id === id; });
+          if (!d) return;
+          const canControl = atLeast(role(d), 'control');
+          $('relayCard').hidden = !canControl;
+          if (canControl) loadRelay(d);
+          loadEnergy(d);
+          loadShare(d);
+        },
+      };
+    })();
   </script>
 </body>
 </html>

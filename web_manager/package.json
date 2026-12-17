@@ -3,7 +3,8 @@
   "version": "1.0.0",
   "description": "MySQL, Express, React/Redux Application",
   "scripts": {
-    "start": "nodemon server/server.js"
+    "start": "nodemon server/server.js",
+    "test": "node --test test/deviceAccess.test.js test/deviceStatus.test.js test/energy.test.js test/homeAssistant.test.js test/lanSession.test.js"
   },
   "keywords": [
     "node"
@@ -69,6 +70,7 @@
     "xlsx": "^0.18.5"
   },
   "devDependencies": {
+    "better-sqlite3": "^12.11.1",
     "eslint": "^7.5.0",
     "husky": "^4.2.5",
     "json-loader": "^0.5.7",

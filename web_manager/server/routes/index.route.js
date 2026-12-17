@@ -14,6 +14,8 @@ const roomRoutes = require('./room.route.js');
 const locationRoutes = require('./location.route.js');
 const roomIotDataRoutes = require('./roomIotData.route.js');
 require('../services/mqtt/roomSensorIngestion.js');
+// Ecosystem adapters (Home Assistant MQTT Discovery), off unless enabled in .env.
+require('../services/integrations/index.js');
 
 const router = express.Router();
 
@@ -31,5 +33,7 @@ router.use('/invoice', invoiceRoutes);
 router.use('/rooms', roomRoutes);
 router.use('/locations', locationRoutes);
 router.use('/iot', roomIotDataRoutes);
+router.use('/device-access', require('./deviceAccess.route.js'));
+router.use('/energy', require('./energy.route.js'));
 
 module.exports = router;

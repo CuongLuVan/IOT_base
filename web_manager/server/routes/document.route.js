@@ -83,6 +83,8 @@ router.route('/onTimerMqtt').post(isAuthenMutile, mqttDeviceCtrl.onTimerCommand)
 router.route('/countdownMqtt').post(isAuthenMutile, mqttDeviceCtrl.countdownCommand);
 // Sensor threshold control stored on the device ({"com":14,"id","value"}).
 router.route('/thresholdMqtt').post(isAuthenMutile, mqttDeviceCtrl.thresholdCommand);
+// Interlock / power-on state (com 17) and cycle timers (com 18), firmware docs/Relay.md.
+router.route('/relayPolicyMqtt').post(isAuthenMutile, mqttDeviceCtrl.relayPolicyCommand);
 
 
 module.exports =  router;

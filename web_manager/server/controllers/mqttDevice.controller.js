@@ -5,6 +5,7 @@ const deviceStatus = require('../services/mqtt/deviceStatusService.js');
 const deviceSchedule = require('../services/mqtt/deviceScheduleService.js');
 const { writeAudit } = require('../services/roomIotAudit.js');
 const roomController = require('./room.controller.js');
+const deviceAccess = require('../services/deviceAccess/index.js');
 
 // Devices added from the Wi-Fi setup page (View/mqtt/device-wifi.ejs).
 // One active mqtt_microservice row per (account, mqtt_pub, mqtt_sub);
@@ -142,10 +143,11 @@ mqttDeviceCtrl.registerDevice = async function(req, res) {
 
 mqttDeviceCtrl.listDevices = async function(req, res) {
     try {
-        const devices = await knex(TABLE)
-            .select("mqtt_microservice_id", "content", "mqtt_id", "mqtt_pub", "mqtt_sub", "updated_at")
-            .where({mqtt_user: getAccountKey(req), deleteflag: 0})
-            .orderBy("updated_at", "desc");
+        // Own devices and devices shared with the account (device_access), with its role.
+        const devices = (await deviceAccess.listAccessible(getAccountKey(req))).map(function(d) {
+            return {mqtt_microservice_id: d.mqtt_microservice_id, content: d.content, mqtt_id: d.mqtt_id,
+                mqtt_pub: d.mqtt_pub, mqtt_sub: d.mqtt_sub, updated_at: d.updated_at, role: d.role};
+        });
         returnOKCustom(res, {devices});
     } catch (error) {
         console.error("Failed to list MQTT devices:", error.message);
@@ -172,7 +174,10 @@ mqttDeviceCtrl.deleteDevice = async function(req, res) {
         if (!updated) {
             return res.status(404).json({error: "Device not found.", error_code: WarningInfo.ERROR_SERVER});
         }
-        returnOKCustom(res, {mqtt_microservice_id: id, deleted: true});
+        // Shares are revoked and the broker ACL of every member recomputed.
+        const broker = await deviceAccess.onDeviceDeleted(id, getAccountKey(req))
+            .catch((error) => [{synced: false, error: error.message}]);
+        returnOKCustom(res, {mqtt_microservice_id: id, deleted: true, broker});
     } catch (error) {
         console.error("Failed to delete MQTT device:", error.message);
         returnFalse(res, "Unable to delete MQTT device.", WarningInfo.ERROR_SERVER);
@@ -180,11 +185,18 @@ mqttDeviceCtrl.deleteDevice = async function(req, res) {
 }
 
 // mqtt_pass is the device password sent as "pa" with every command.
-function findOwnDevice(req, id) {
-    return knex(TABLE)
-        .select("mqtt_microservice_id", "content", "mqtt_id", "mqtt_pub", "mqtt_sub", "mqtt_pass", "updated_at")
-        .where({mqtt_microservice_id: id, mqtt_user: getAccountKey(req), deleteflag: 0})
+// The owner or a member with at least minRole (device_access: view < control <
+// manager < owner); commands need "control".
+async function findOwnDevice(req, id, minRole) {
+    const device = await knex(TABLE)
+        .select("mqtt_microservice_id", "content", "mqtt_id", "mqtt_pub", "mqtt_sub", "mqtt_pass", "mqtt_user", "updated_at")
+        .where({mqtt_microservice_id: id, deleteflag: 0})
         .first();
+    const role = await deviceAccess.roleOf(getAccountKey(req), device);
+    if (!device || !role || !deviceAccess.policy.atLeast(role, minRole || "control")) return null;
+    delete device.mqtt_user;
+    device.role = role;
+    return device;
 }
 
 // Devices of the account with the last state each one published. Also asks
@@ -193,10 +205,12 @@ mqttDeviceCtrl.deviceStatus = async function(req, res) {
     try {
         // mqtt_pass goes to the owner's page too: LAN commands are sent from
         // the browser and need it as "pa".
-        const devices = await knex(TABLE)
-            .select("mqtt_microservice_id", "content", "mqtt_id", "mqtt_pub", "mqtt_sub", "mqtt_pass", "updated_at")
-            .where({mqtt_user: getAccountKey(req), deleteflag: 0})
-            .orderBy("updated_at", "desc");
+        // Shared devices too; a view-only member does not get the device password.
+        const devices = (await deviceAccess.listAccessible(getAccountKey(req))).map(function(d) {
+            const row = {mqtt_microservice_id: d.mqtt_microservice_id, content: d.content, mqtt_id: d.mqtt_id,
+                mqtt_pub: d.mqtt_pub, mqtt_sub: d.mqtt_sub, mqtt_pass: d.mqtt_pass, updated_at: d.updated_at, role: d.role};
+            return row;
+        });
         let mqttError = null;
         try {
             await deviceStatus.ensureConnected();
@@ -211,7 +225,9 @@ mqttDeviceCtrl.deviceStatus = async function(req, res) {
                 error = await deviceStatus.watch(device.mqtt_pub) || deviceStatus.getPasswordError(device.mqtt_pub);
                 deviceStatus.requestStatus(device, false);
             }
-            return Object.assign({}, device, {status: deviceStatus.getStatus(device.mqtt_pub), error});
+            const out = Object.assign({}, device, {status: deviceStatus.getStatus(device.mqtt_pub), error});
+            if (!deviceAccess.policy.atLeast(device.role, "control")) delete out.mqtt_pass;
+            return out;
         }));
         returnOKCustom(res, {devices: result, mqttConnected: !mqttError, mqttError});
     } catch (error) {
@@ -521,6 +537,49 @@ mqttDeviceCtrl.thresholdCommand = async function(req, res) {
         returnOKCustom(res, Object.assign({mqtt_microservice_id: device.mqtt_microservice_id}, ack));
     } catch (error) {
         returnScheduleError(res, error, "send threshold command");
+    }
+}
+
+// Interlock / power-on state (com 17) and cycle timers (com 18), firmware
+// docs/Relay.md. Only known fields are forwarded; the device validates them
+// again and answers rs 2 when invalid. Without settings fields it only reads.
+mqttDeviceCtrl.relayPolicyCommand = async function(req, res) {
+    const body = req.body || {};
+    let command;
+    try {
+        const com = readInteger(body, "com", 17, 18, 17);
+        command = {com};
+        if (com === 17) {
+            if (body.il !== undefined) {
+                if (!Array.isArray(body.il) || body.il.length > 4 || !body.il.every((m) => Number.isInteger(m) && m >= 0 && m <= 255)) {
+                    throw new Error("il must be up to 4 port masks 0..255.");
+                }
+                command.il = body.il;
+            }
+            if (body.dt != null && body.dt !== "") command.dt = readInteger(body, "dt", 0, 10000);
+            if (body.pm != null && body.pm !== "") command.pm = readInteger(body, "pm", 0, 2);
+            if (body.pk != null && body.pk !== "") command.pk = readInteger(body, "pk", 0, 255);
+        } else if (body.id != null && body.id !== "") {
+            command.id = readInteger(body, "id", 1, 2);
+            command.en = readInteger(body, "en", 0, 1, 1);
+            if (command.en === 1) {
+                command.po = readInteger(body, "po", 1, 255);
+                command.on = readInteger(body, "on", 1, 86400);
+                command.of = readInteger(body, "of", 1, 86400);
+            }
+        }
+    } catch (error) {
+        return returnBadRequest(res, error.message);
+    }
+    const changes = Object.keys(command).length > 1;
+    try {
+        const device = await prepareScheduleDevice(req, res);
+        if (!device) return;
+        if (changes && !(await authorizeRoomOperator(req, device.mqtt_microservice_id))) return res.status(403).json({error: 'Room operator role required.'});
+        const ack = await deviceSchedule.relayPolicy(device, command);
+        returnOKCustom(res, Object.assign({mqtt_microservice_id: device.mqtt_microservice_id}, ack));
+    } catch (error) {
+        returnScheduleError(res, error, "send relay policy command");
     }
 }
 

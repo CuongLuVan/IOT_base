@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const mqttService = require('./mqttService.js');
+const { decodeFirmwareStatus } = require('./firmwareStatus.js');
 
 /**
  * Trạng thái thiết bị cho trang điều khiển (View/mqtt/device-control.ejs).
@@ -210,30 +211,37 @@ function parseSettings(settings) {
     }));
 }
 
-// DeviceIOT sends 7 sensor values and drives 2 outputs; DeviceIOT8266 sends
-// 3 and drives 1 output. Both send humidity/temperature in hundredths.
+// Decoded with firmwareStatus.js (both "va"/"co" wire forms of ENABLE_COMPRESS_JSON):
+// se 2 + 7 values = DeviceIOT dust (ESP32, 2 outputs), se 3 = DeviceIOT people
+// counter (ESP32-C3, 2 outputs), se 2 + 3 values = DeviceIOT8266 (1 output).
 function describeStatus(entry) {
   if (!entry) return null;
-  const va = toNumbers(entry.data.va);
-  const co = toNumbers(entry.data.co);
-  const esp32 = va.length >= 7;
-  const sensors = esp32 ? [
-    { label: 'Độ ẩm', value: va[0] / 100, unit: '%' },
-    { label: 'Nhiệt độ', value: va[1] / 100, unit: '°C' },
-    { label: 'Bụi', value: va[2], unit: '' },
-    { label: 'PM2.5', value: va[3], unit: 'µg/m³' },
-    { label: 'PM10', value: va[4], unit: 'µg/m³' },
-    { label: 'PM1', value: va[5], unit: 'µg/m³' },
-  ] : [
-    { label: 'Độ ẩm', value: va[0] / 100, unit: '%' },
-    { label: 'Nhiệt độ', value: va[1] / 100, unit: '°C' },
-    { label: 'ADC', value: va[2], unit: '' },
+  const fw = decodeFirmwareStatus(entry.data);
+  const m = fw ? fw.metrics : {};
+  const isCounter = fw && fw.service === 3;
+  const isDust = fw && fw.service === 2 && m.aqi !== null;
+  const esp32 = Boolean(isCounter || isDust);
+  const sensors = [
+    { label: 'Độ ẩm', value: m.humidity, unit: '%' },
+    { label: 'Nhiệt độ', value: m.temperature, unit: '°C' },
   ];
+  if (isDust) {
+    sensors.push({ label: 'Bụi', value: m.aqi, unit: '' }, { label: 'PM2.5', value: m.pm25, unit: 'µg/m³' },
+      { label: 'PM10', value: m.pm10, unit: 'µg/m³' }, { label: 'PM1', value: m.pm1, unit: 'µg/m³' });
+  } else if (isCounter) {
+    sensors.push({ label: 'Khoảng cách', value: m.distance, unit: 'mm' }, { label: 'Lượt qua', value: m.peopleCount, unit: '' });
+  } else {
+    const va = toNumbers(typeof entry.data.va === 'string' ? entry.data.va : '');
+    sensors.push({ label: 'ADC', value: va[2], unit: '' });
+  }
+  const dev = fw ? fw.device : {};
+  const co = [dev.port, dev.click, dev.button, dev.count].map((v) => (v === null || v === undefined ? NaN : v));
   const port = Number.isInteger(co[0]) ? co[0] : null;
   return {
     rc: Number.isInteger(entry.data.rc) ? entry.data.rc : null,
     rs: Number.isInteger(entry.data.rs) ? entry.data.rs : null,
     model: esp32 ? 'DeviceIOT' : 'DeviceIOT8266',
+    service: fw ? fw.service : null,
     channels: esp32 ? 2 : 1,
     port,
     on: port == null ? null : port !== 0,

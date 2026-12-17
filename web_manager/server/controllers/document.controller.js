@@ -6,7 +6,8 @@ const {getLanggue} = require('../utils/Validate.js');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const {execFileSync} = require('child_process');
+const brokerFiles = require('../services/brokerFiles.js');
+const {runOpenSSL, RESERVED_CERT_NAMES, MTLS_LIMITS, cleanPem, getCertificatePaths, readCertificateFiles, writePem, issueClientCertificate} = require('../services/mqttPki.js');
 
 var squel = require("squel");
 const knex = require('../config/knex.js');
@@ -541,15 +542,6 @@ documentCtrl.getRamdomContent  = async function(req,res) {
 }
 
 
-function runOpenSSL(args) {
-    return execFileSync("openssl", args, {
-        stdio: ["ignore", "pipe", "pipe"],
-        windowsHide: true,
-        timeout: 15000,
-        maxBuffer: 1024 * 1024,
-    });
-}
-
 function getMqttIdentity(body) {
     const fallbackId = body.type == null ? "" : String(Number(body.type) + 10);
     const mqttId = String(body.mqtt_id || fallbackId).trim();
@@ -559,164 +551,32 @@ function getMqttIdentity(body) {
     return mqttId;
 }
 
-function readBrokerJson(filePath) {
-    const value = JSON.parse(fs.readFileSync(filePath, "utf8"));
-    if (!value || typeof value !== "object" || Array.isArray(value)) {
-        throw new Error("Invalid MQTT broker configuration: " + path.basename(filePath));
-    }
-    return value;
-}
-
-function upsertBrokerEntry(entries, key, id, value) {
-    const index = entries.findIndex(function(entry) { return entry[key] === id; });
-    if (index === -1) {
-        entries.push(value);
-    } else {
-        entries[index] = Object.assign({}, entries[index], value);
-    }
-}
-
+// Device entries in the broker JSON files (services/brokerFiles.js writes them
+// atomically and rolls back on error).
 function saveBrokerSettings(brokerDir, mqttId, config) {
-    const files = {
-        acl: path.join(brokerDir, "mqtt_acl.json"),
-        clientIds: path.join(brokerDir, "mqtt_client_ids.json"),
-        deviceCerts: path.join(brokerDir, "mqtt_device_certs.json"),
-        messageAuth: path.join(brokerDir, "mqtt_message_auth.json"),
-        users: path.join(brokerDir, "mqtt_users.json"),
-    };
-    const originals = {};
-    const settings = {};
-    Object.keys(files).forEach(function(key) {
-        originals[key] = fs.readFileSync(files[key], "utf8");
-        settings[key] = readBrokerJson(files[key]);
-    });
-
-    ["rules", "clients", "devices", "users"].forEach(function(key) {
-        const configKey = key === "rules" ? "acl" :
-            key === "clients" ? "clientIds" :
-            key === "devices" ? "deviceCerts" : "users";
-        if (!Array.isArray(settings[configKey][key])) {
-            throw new Error("Invalid MQTT broker configuration array: " + key);
-        }
-    });
-    if (!settings.messageAuth.keys || typeof settings.messageAuth.keys !== "object" ||
-        Array.isArray(settings.messageAuth.keys)) {
-        throw new Error("Invalid MQTT message authentication keys configuration.");
-    }
-
-    const publishTopics = config.mqtt_pub ? [config.mqtt_pub] : [];
-    const subscribeTopics = config.mqtt_sub ? [config.mqtt_sub] : [];
-    upsertBrokerEntry(settings.acl.rules, "clientId", mqttId, {
-        clientId: mqttId,
-        publish: publishTopics,
-        subscribe: subscribeTopics,
-    });
-    upsertBrokerEntry(settings.clientIds.clients, "clientId", mqttId, {
-        clientId: mqttId,
-        username: config.mqtt_user,
-        label: config.content,
-    });
-    upsertBrokerEntry(settings.deviceCerts.devices, "clientId", mqttId, {
-        clientId: mqttId,
-        fingerprint256: config.fingerprint256,
-    });
-    upsertBrokerEntry(settings.users.users, "username", config.mqtt_user, {
-        username: config.mqtt_user,
-        password: config.mqtt_pass,
-    });
-    settings.messageAuth.keys[mqttId] = config.messageAuthKey;
-
-    const nextContents = {
-        acl: settings.acl,
-        clientIds: settings.clientIds,
-        deviceCerts: settings.deviceCerts,
-        messageAuth: settings.messageAuth,
-        users: settings.users,
-    };
-    const tempPaths = {};
-    const changed = [];
-    try {
-        Object.keys(files).forEach(function(key) {
-            tempPaths[key] = files[key] + "." + process.pid + "." +
-                crypto.randomBytes(6).toString("hex") + ".tmp";
-            fs.writeFileSync(tempPaths[key], JSON.stringify(nextContents[key], null, 2) + "\n", {
-                encoding: "utf8",
-                mode: 0o600,
-            });
+    brokerFiles.updateBrokerFiles(brokerDir, ["acl", "clientIds", "deviceCerts", "messageAuth", "users"], function(settings) {
+        const publishTopics = config.mqtt_pub ? [config.mqtt_pub] : [];
+        const subscribeTopics = config.mqtt_sub ? [config.mqtt_sub] : [];
+        brokerFiles.upsertEntry(settings.acl.rules, "clientId", mqttId, {
+            clientId: mqttId,
+            publish: publishTopics,
+            subscribe: subscribeTopics,
         });
-        Object.keys(files).forEach(function(key) {
-            fs.renameSync(tempPaths[key], files[key]);
-            changed.push(key);
+        brokerFiles.upsertEntry(settings.clientIds.clients, "clientId", mqttId, {
+            clientId: mqttId,
+            username: config.mqtt_user,
+            label: config.content,
         });
-    } catch (error) {
-        changed.forEach(function(key) {
-            fs.writeFileSync(files[key], originals[key], {encoding: "utf8", mode: 0o600});
+        brokerFiles.upsertEntry(settings.deviceCerts.devices, "clientId", mqttId, {
+            clientId: mqttId,
+            fingerprint256: config.fingerprint256,
         });
-        throw error;
-    } finally {
-        Object.keys(tempPaths).forEach(function(key) {
-            if (fs.existsSync(tempPaths[key])) {
-                fs.unlinkSync(tempPaths[key]);
-            }
+        brokerFiles.upsertEntry(settings.users.users, "username", config.mqtt_user, {
+            username: config.mqtt_user,
+            password: config.mqtt_pass,
         });
-    }
-}
-
-// Names already used by the broker PKI in MQTT_CERTS.
-const RESERVED_CERT_NAMES = ["ca", "server", "pki"];
-// Device EEPROM regions (define_All.h: MTLS_*_MAX_LENGTH, without the '\0').
-const MTLS_LIMITS = {caCertificate: 703, certificate: 767, deviceKey: 255};
-
-// Keeps only the requested PEM block, so the files and the API response hold
-// no openssl text such as "Bag Attributes" or EC PARAMETERS.
-function cleanPem(text, label) {
-    const pattern = new RegExp("-----BEGIN " + label + "-----[\\s\\S]+?-----END " + label + "-----");
-    const block = String(text).match(pattern);
-    if (!block) {
-        throw new Error("No " + label + " PEM block found.");
-    }
-    return block[0].split(/\r?\n/).map(function(line) { return line.trim(); })
-        .filter(Boolean).join("\n") + "\n";
-}
-
-function getCertificatePaths(certDirectory, mqttId) {
-    return {
-        caCertificate: path.join(certDirectory, "ca.crt"),
-        caPrivateKey: path.join(certDirectory, "ca.key"),
-        certificate: path.join(certDirectory, mqttId + ".crt"),
-        privateKey: path.join(certDirectory, mqttId + ".key"),
-        deviceKey: path.join(certDirectory, mqttId + ".esp.key"),
-        csr: path.join(certDirectory, mqttId + ".csr"),
-        ext: path.join(certDirectory, mqttId + ".ext"),
-    };
-}
-
-function readCertificateFiles(paths) {
-    const labels = {
-        caCertificate: "CERTIFICATE",
-        certificate: "CERTIFICATE",
-        privateKey: "PRIVATE KEY",
-        deviceKey: "EC PRIVATE KEY",
-    };
-    const files = {};
-    Object.keys(labels).forEach(function(key) {
-        // Certificates made by generate_ecdsa_certs.ps1 may lack <id>.esp.key.
-        const raw = key === "deviceKey" && !fs.existsSync(paths.deviceKey) ?
-            runOpenSSL(["ec", "-in", paths.privateKey, "-no_public"]) :
-            fs.readFileSync(paths[key], "utf8");
-        const content = cleanPem(raw, labels[key]);
-        files[key] = {
-            name: path.basename(paths[key]),
-            size: Buffer.byteLength(content),
-            maxSize: MTLS_LIMITS[key] || null,
-            content,
-        };
+        settings.messageAuth.keys[mqttId] = config.messageAuthKey;
     });
-    return files;
-}
-
-function writePem(filePath, content, flag) {
-    fs.writeFileSync(filePath, content, {encoding: "ascii", flag: flag || "w", mode: 0o600});
 }
 
 function certificateResponse(files) {
@@ -770,44 +630,9 @@ documentCtrl.saveCertificateMqtt  = async function(req,res) {
             throw new Error("An active MQTT record already exists for this mqtt_id.");
         }
 
-        writePem(paths.ext, [
-            "basicConstraints=critical,CA:FALSE",
-            "keyUsage=critical,digitalSignature",
-            "extendedKeyUsage=clientAuth",
-            "subjectKeyIdentifier=hash",
-            "authorityKeyIdentifier=keyid,issuer",
-            "",
-        ].join("\n"));
-        createdFiles.push(paths.privateKey);
-        writePem(paths.privateKey, cleanPem(runOpenSSL([
-            "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256",
-            "-pkeyopt", "ec_param_enc:named_curve",
-        ]), "PRIVATE KEY"), "wx");
-        // SEC1 key without the public key: the smallest form, for the device EEPROM.
-        createdFiles.push(paths.deviceKey);
-        writePem(paths.deviceKey, cleanPem(runOpenSSL([
-            "ec", "-in", paths.privateKey, "-no_public",
-        ]), "EC PRIVATE KEY"), "wx");
-        runOpenSSL([
-            "req", "-new", "-key", paths.privateKey, "-out", paths.csr,
-            "-subj", "/CN=" + mqttId,
-        ]);
-        createdFiles.push(paths.certificate);
-        writePem(paths.certificate, cleanPem(runOpenSSL([
-            "x509", "-req", "-in", paths.csr, "-CA", paths.caCertificate,
-            "-CAkey", paths.caPrivateKey, "-set_serial",
-            "0x" + crypto.randomBytes(16).toString("hex"),
-            "-days", "3650", "-sha256", "-extfile", paths.ext,
-        ]), "CERTIFICATE"), "wx");
-
-        const files = readCertificateFiles(paths);
-        Object.keys(MTLS_LIMITS).forEach(function(key) {
-            if (files[key].size > MTLS_LIMITS[key]) {
-                throw new Error(files[key].name + " is " + files[key].size +
-                    " B; the device region holds " + MTLS_LIMITS[key] + " B.");
-            }
-        });
-        config.fingerprint256 = new crypto.X509Certificate(files.certificate.content).fingerprint256;
+        const issued = issueClientCertificate(certDirectory, mqttId, createdFiles);
+        const files = issued.files;
+        config.fingerprint256 = issued.fingerprint256;
         config.messageAuthKey = crypto.randomBytes(32).toString("hex");
 
         const now = knex.fn.now();
