@@ -3,8 +3,8 @@
 Mã:
 - `server/services/deviceAccess/` (policy, service, singleton)
 - `server/controllers/deviceAccess.controller.js`
-- `server/services/brokerFiles.js`
-- `server/services/mqttPki.js`
+- `server/services/mqttProvisioning/` (cấp chứng chỉ qua PKI service + Broker Registry,
+  xem `docs/MQTT_PROVISIONING.md` ở thư mục gốc)
 - migration `20261217100000_device_access.js`
 - Test: `test/deviceAccess.test.js`.
 
@@ -55,9 +55,11 @@ Chứng chỉ client của tài khoản (`services/deviceAccess/accountCredentia
 
 - **Tự cấp khi ghép nối thiết bị** (`pair` trả thêm `mqtt: {issued, created, clientId}`),
   hoặc cấp bằng tay với `POST /api/device-access/mqtt-credentials {rotate?}`.
-  Chứng chỉ ECDSA P-256 có CN `acc_<admin|customer>_<id>`, ký bằng CA broker, ghi vào
-  `mqtt_device_certs.json` và `mqtt_client_ids.json`.
-- **Được lưu trên máy chủ** trong `MQTT_CERTS` (`acc_….crt/.key`). Sau khi đăng nhập
+  Chứng chỉ ECDSA P-256 có CN `acc_<admin|customer>_<id>`: web_manager sinh khóa, PKI
+  service ký CSR, Broker Registry đăng ký; chỉ báo thành công khi broker xác nhận (ACTIVE).
+- **Khóa được web_manager giữ** (niêm phong AES-256-GCM bằng `PROVISIONING_SEAL_KEY`
+  trong bảng `mqtt_client_provisioning`). `rotate: true` cấp khóa mới và ngắt ngay phiên
+  đang dùng chứng chỉ cũ. Sau khi đăng nhập
   (ở bất kỳ trình duyệt nào), trang gọi `POST /api/device-access/mqtt-credentials/get`
   để lấy client ID, CA, chứng chỉ và địa chỉ broker. Khóa riêng chỉ được trả khi gửi
   `include_key: true` (lúc người dùng bấm tải); mỗi lần tải đều ghi log.
@@ -76,7 +78,9 @@ ghép nối, chia sẻ, thu hồi hoặc xóa thiết bị:
 - publish `sub_c/<id>` của thiết bị có quyền `control` trở lên.
 
 Rule của thiết bị hay dịch vụ khác trùng clientId không bao giờ bị ghi đè.
-`broker-sync` dùng để đồng bộ lại thủ công, ví dụ khi `MQTT_CERTS` chưa cấu hình lúc chia sẻ.
+Rule được gửi tới Broker Registry API (HTTPS + mTLS); web_manager không đọc/ghi
+`mqtt_acl.json`. `broker-sync` dùng để đồng bộ lại thủ công, ví dụ khi Broker Registry
+không truy cập được lúc chia sẻ (`BROKER_REGISTRY_URL`).
 
 Broker (MqttBroker1885 và AedesBroker) kiểm tra lại ACL subscribe khi chuyển tiếp mỗi
 bản tin tới client `acc_*`. Nhờ vậy, quyền bị thu hồi có hiệu lực ngay cả khi client

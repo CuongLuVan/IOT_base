@@ -1,5 +1,3 @@
-const fs = require('fs');
-const path = require('path');
 const mqttService = require('./mqttService.js');
 const { decodeFirmwareStatus } = require('./firmwareStatus.js');
 
@@ -99,32 +97,30 @@ function isOnTimerSeconds(value) {
   return Number.isInteger(value) && value >= 0 && value <= ON_TIMER_MAX_SECONDS;
 }
 
-// Same wildcard rules as the broker's topicMatches().
-function topicMatches(pattern, topic) {
-  if (typeof pattern !== 'string' || !pattern) return false;
-  let re = pattern.replace(/[[\]{}()*?.\\^$|]/g, (m) => '\\' + m);
-  re = re.replace(/\+/g, '[^/]+').replace(/#/g, '.*');
-  return new RegExp('^' + re + '$').test(topic);
+// The broker enforces the ACL (Broker Registry, mqtt_acl.json on the broker
+// host); web_manager does not read broker files. Before sending, web_manager
+// checks the business side only: the caller already passed the device-role
+// check (deviceAccess / room permissions) and the device comes from the
+// database, so a command may go only to that device's own command topic.
+function isConcreteTopic(topic) {
+  return typeof topic === 'string' && topic.length > 0 && topic.length <= 256 &&
+    !/[+#\u0000]/.test(topic);
 }
 
-// The broker closes the web_manager connection on a refused publish, so
-// commands are checked against its ACL entry first. Without a readable
-// mqtt_acl.json the broker decides.
-function isAllowedByAcl(action, topic) {
-  const certDir = process.env.MQTT_CERTS;
-  if (!certDir) return true;
-  try {
-    const acl = JSON.parse(fs.readFileSync(path.join(path.dirname(path.resolve(certDir)), 'mqtt_acl.json'), 'utf8'));
-    const clientId = (mqttService.options && mqttService.options.clientId) || process.env.MQTT_CLIENT_ID || 'web_manager';
-    let entry = null;
-    (Array.isArray(acl.rules) ? acl.rules : []).forEach((rule) => {
-      if (rule && (rule.clientId === clientId || rule.username === clientId)) entry = rule;
-    });
-    const patterns = entry && Array.isArray(entry[action]) ? entry[action] : [];
-    return patterns.some((pattern) => topicMatches(pattern, topic));
-  } catch (e) {
-    return true;
+function isValidTopicFilter(topic) {
+  if (typeof topic !== 'string' || !topic || topic.length > 256 || topic.includes('\u0000')) return false;
+  const levels = topic.split('/');
+  return levels.every((level, i) => (level.includes('#') ? level === '#' && i === levels.length - 1 : true) &&
+    (level.includes('+') ? level === '+' : true));
+}
+
+function assertCommandTarget(device) {
+  if (!device || typeof device.mqtt_id !== 'string' || !device.mqtt_id || !isConcreteTopic(device.mqtt_sub)) {
+    const error = new Error('Thiết bị không có topic lệnh hợp lệ.');
+    error.status = 400;
+    throw error;
   }
+  return device.mqtt_sub;
 }
 
 // Connects with the .env settings when nobody has connected yet; an existing
@@ -145,8 +141,8 @@ async function watch(topic) {
   if (mqttService.subscriptions.includes(topic)) return null;
   const failed = subscribeErrors.get(topic);
   if (failed && Date.now() - failed.at < SUBSCRIBE_RETRY_MS) return failed.message;
-  if (!isAllowedByAcl('subscribe', topic)) {
-    const message = 'Broker không cho web_manager theo dõi topic ' + topic + ' (mqtt_acl.json)';
+  if (!isValidTopicFilter(topic)) {
+    const message = 'Topic không hợp lệ: ' + topic;
     subscribeErrors.set(topic, { message, at: Date.now() });
     return message;
   }
@@ -166,12 +162,13 @@ function withPassword(device, command) {
 }
 
 function publishCommand(device, command) {
-  const topic = device.mqtt_sub;
-  if (!isAllowedByAcl('publish', topic)) {
-    const error = new Error('Broker không cho web_manager gửi lệnh tới topic ' + topic + ' (mqtt_acl.json)');
-    error.status = 400;
+  let topic;
+  try {
+    topic = assertCommandTarget(device);
+  } catch (error) {
     return Promise.reject(error);
   }
+  // A refused publish is decided (and logged) by the broker's ACL.
   return mqttService.publish(topic, JSON.stringify(withPassword(device, command)));
 }
 

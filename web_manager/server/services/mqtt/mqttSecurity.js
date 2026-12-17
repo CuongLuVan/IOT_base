@@ -5,34 +5,49 @@ const { createHmac, randomUUID } = require('crypto');
 /**
  * Security required by mqttBroker/MqttBroker1885.js:
  *  - mTLS with an ECDSA P-256 client certificate registered for the clientId
- *    in mqtt_device_certs.json (enableTLSCertificate, enableECDSA);
+ *    through the Broker Registry (enableTLSCertificate, enableECDSA);
  *  - "timestamp" + "nonce" in every JSON publish (enableAttack);
  *  - optional HMAC-SHA256 "keyId" + "signature" (enableMessageAuthentication).
  *
- * Environment:
- *  MQTT_CERTS                         certificate folder (shared with saveCertificateMqtt)
- *  MQTT_CA_CERT / MQTT_CLIENT_CERT / MQTT_CLIENT_KEY
- *                                     explicit paths; default <MQTT_CERTS>/ca.crt, <clientId>.crt/.key
+ * MQTT client credentials of THIS server only (separate from the PKI: the CA
+ * key and other clients' files are never read here). Produced by
+ * tools/mqtt-enroll.js, which keeps the private key on this host:
+ *  MQTT_CREDENTIALS_DIR               folder with ca.crt, client.crt, client.key
+ *  MQTT_TLS_CA / MQTT_TLS_CERT / MQTT_TLS_KEY
+ *                                     explicit paths (override the folder; the
+ *                                     older MQTT_CA_CERT / MQTT_CLIENT_CERT /
+ *                                     MQTT_CLIENT_KEY names are still accepted)
  *  MQTT_REPLAY_PROTECTION=false       disable timestamp/nonce (broker enableAttack=false)
- *  MQTT_HMAC_SECRET, MQTT_HMAC_KEY_ID HMAC signing (key in mqtt_message_auth.json)
+ *  MQTT_HMAC_SECRET, MQTT_HMAC_KEY_ID HMAC signing (key registered with the broker)
  */
+const CREDENTIALS = {
+  ca: { env: ['MQTT_TLS_CA', 'MQTT_CA_CERT'], file: 'ca.crt' },
+  cert: { env: ['MQTT_TLS_CERT', 'MQTT_CLIENT_CERT'], file: 'client.crt' },
+  key: { env: ['MQTT_TLS_KEY', 'MQTT_CLIENT_KEY'], file: 'client.key' },
+};
 
-function readCredential(envName, fileName) {
-  const certDir = process.env.MQTT_CERTS;
-  const file = process.env[envName] || (certDir ? path.join(certDir, fileName) : '');
+function credentialPath(kind, env = process.env) {
+  const spec = CREDENTIALS[kind];
+  const explicit = spec.env.map((name) => env[name]).find(Boolean);
+  if (explicit) return explicit;
+  return env.MQTT_CREDENTIALS_DIR ? path.join(env.MQTT_CREDENTIALS_DIR, spec.file) : '';
+}
+
+function readCredential(kind, env = process.env) {
+  const file = credentialPath(kind, env);
   if (!file || !fs.existsSync(file)) {
-    throw new Error(`Thiếu chứng chỉ MQTT: đặt ${envName} hoặc MQTT_CERTS (không tìm thấy ${file || fileName})`);
+    throw new Error(`Thiếu chứng chỉ MQTT (${kind}): đặt ${CREDENTIALS[kind].env[0]} hoặc MQTT_CREDENTIALS_DIR (không tìm thấy ${file || CREDENTIALS[kind].file})`);
   }
   return fs.readFileSync(file);
 }
 
-/** TLS options for mqtt.connect(); certificate paths only come from the server environment. */
-function tlsOptions(protocol, clientId) {
+/** TLS options for mqtt.connect(); this server's own certificate only. */
+function tlsOptions(protocol) {
   if (protocol !== 'mqtts' && protocol !== 'wss') return {};
   return {
-    ca: readCredential('MQTT_CA_CERT', 'ca.crt'),
-    cert: readCredential('MQTT_CLIENT_CERT', `${clientId}.crt`),
-    key: readCredential('MQTT_CLIENT_KEY', `${clientId}.key`),
+    ca: readCredential('ca'),
+    cert: readCredential('cert'),
+    key: readCredential('key'),
     rejectUnauthorized: true,
   };
 }
@@ -81,4 +96,4 @@ function isCredentialRejection(error) {
   return !!error && [4, 5, 134, 135].includes(error.code);
 }
 
-module.exports = { tlsOptions, protectPayload, canonicalize, isCredentialRejection };
+module.exports = { tlsOptions, credentialPath, protectPayload, canonicalize, isCredentialRejection };

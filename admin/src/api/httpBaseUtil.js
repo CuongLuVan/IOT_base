@@ -155,6 +155,10 @@ export const setDataApprovedCompany = (data) => {
 export const saveCertificateMqtt = (data) => {
   return  httpPostData(API_URL + 'document/saveCertificateMqtt' ,data);
 }
+// The key was written to the device: web_manager wipes its copy (key handover closed).
+export const confirmMqttKeyHandover = (token) => {
+  return  httpPostData(API_URL + 'mqtt-clients/handover/confirm' ,{ token });
+}
 
 // Device status history (web_manager: MongoDB sensor_data, admin only).
 export const getDeviceHistoryDevices = () => {

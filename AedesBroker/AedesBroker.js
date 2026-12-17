@@ -11,8 +11,9 @@ var crypto = require('crypto');
 
 var mqttPort = 1885;
 
-// certs/ and the JSON rule files stay in mqttBroker, where web_manager
-// (saveCertificateMqtt) writes them. MQTT_BROKER_DIR overrides the folder.
+// certs/ and the JSON rule files stay in mqttBroker, where the Broker Registry
+// (mqttBroker/registry, called by web_manager over HTTPS + mTLS) writes them.
+// MQTT_BROKER_DIR overrides the folder.
 var brokerDir = path.resolve(process.env.MQTT_BROKER_DIR || path.join(__dirname, '..', 'mqttBroker'));
 
 // Toggle TLS/SSL support. Set to true to enable TLS/SSL using the
@@ -54,8 +55,11 @@ var tlsOptions = {
 // client certificates against the mapping file `mqtt_device_certs.json`.
 var tlsOptionsExtended = {
   caPath: brokerDir + '/certs/ca.crt',
-  deviceCertsPath: brokerDir + '/mqtt_device_certs.json'
+  deviceCertsPath: brokerDir + '/mqtt_device_certs.json',
+  // Written by the Broker Registry on revocation.
+  revokedPath: brokerDir + '/mqtt_revoked.json'
 };
+var brokerRegistry = require(path.join(brokerDir, 'registry'));
 
 // Node TLS options for tls.createServer(); null serves plain MQTT.
 var serverTlsOptions = null;
@@ -274,6 +278,24 @@ function loadBruteForceConfig(callback) {
   });
 }
 
+function readRevokedCertificates(callback) {
+  readJsonFile(tlsOptionsExtended.revokedPath, function(err, value) {
+    if (err && err.code !== 'ENOENT') {
+      // Fail closed: an unreadable deny list must not let revoked certificates in.
+      console.error('Revocation list not loaded:', err.message);
+      callback(err);
+      return;
+    }
+    callback(null, brokerRegistry.revokedSet(err ? null : value));
+  });
+}
+
+// Aedes exposes the TLS socket as client.conn (Mosca: client.connection.stream).
+function peerCertificateOf(client) {
+  var stream = client && client.conn;
+  return stream && typeof stream.getPeerCertificate === 'function' ? stream.getPeerCertificate(true) : null;
+}
+
 function verifyDeviceCertificate(client, identity, callback) {
   if (!identity) {
     callback(false);
@@ -286,29 +308,30 @@ function verifyDeviceCertificate(client, identity, callback) {
       callback(false);
       return;
     }
-
-    var device = Array.isArray(value.devices) && value.devices.find(function(item) {
-      return item && item.clientId === identity;
+    readRevokedCertificates(function(revokedErr, revoked) {
+      if (revokedErr) {
+        callback(false);
+        return;
+      }
+      var device = Array.isArray(value.devices) && value.devices.find(function(item) {
+        return item && item.clientId === identity;
+      });
+      var peer = peerCertificateOf(client);
+      if (enableECDSA && peer && !isEcdsaP256(peer)) {
+        console.warn('mTLS authentication failed for', identity, '- client certificate is not ECDSA P-256');
+        callback(false);
+        return;
+      }
+      var verdict = brokerRegistry.evaluatePeer({
+        entry: device,
+        revoked: revoked,
+        peer: peer && peer.raw ? { fingerprint256: peer.fingerprint256, subjectCN: peer.subject && peer.subject.CN } : null
+      });
+      if (!verdict.ok) {
+        console.warn('mTLS authentication failed for', identity, '(' + verdict.reason + ') peer fingerprint:', peer && peer.fingerprint256);
+      }
+      callback(verdict.ok);
     });
-    var expected = device && (device.fingerprint256 || device.fingerprint || device.subjectCN);
-    // Aedes exposes the TLS socket as client.conn (Mosca: client.connection.stream).
-    var stream = client && client.conn;
-    var peer = stream && typeof stream.getPeerCertificate === 'function' ? stream.getPeerCertificate(true) : null;
-    var peerFingerprint = peer && (peer.fingerprint256 || peer.fingerprint);
-    if (enableECDSA && peer && !isEcdsaP256(peer)) {
-      console.warn('mTLS authentication failed for', identity, '- client certificate is not ECDSA P-256');
-      callback(false);
-      return;
-    }
-    var authorized = Boolean(peer && typeof expected === 'string' && (
-      (typeof peerFingerprint === 'string' && peerFingerprint.toLowerCase() === expected.toLowerCase()) ||
-      (peer.subject && peer.subject.CN && expected === peer.subject.CN)
-    ));
-
-    if (!authorized) {
-      console.warn('mTLS authentication failed for', identity, 'peer fingerprint:', peer && peer.fingerprint256);
-    }
-    callback(authorized);
   });
 }
 
@@ -756,6 +779,49 @@ var authorizeForward = function(client, packet) {
 };
 
 
+// Live sessions for the Broker Registry (revocation / rotation close them).
+var aedesSessions = {
+  list: function() {
+    var clients = (aedes && aedes.clients) || {};
+    return Object.keys(clients).map(function(id) {
+      var peer = peerCertificateOf(clients[id]);
+      return {
+        clientId: id,
+        fingerprint256: peer && peer.fingerprint256 ? peer.fingerprint256 : null,
+        subjectCN: peer && peer.subject ? peer.subject.CN : null
+      };
+    });
+  },
+  disconnect: function(clientId, reason) {
+    var client = aedes && aedes.clients && aedes.clients[clientId];
+    if (!client || typeof client.close !== 'function') return 0;
+    console.warn('Disconnecting MQTT session', clientId, '(' + reason + ')');
+    client.close();
+    return 1;
+  }
+};
+
+// BROKER_REGISTRY_PORT enables the registry API; the sweep applies revocations
+// and expired rotation grace periods to connected sessions.
+function startRegistry() {
+  var registry = brokerRegistry.createRegistry({ brokerDir: brokerDir, sessions: aedesSessions });
+  try {
+    brokerRegistry.startFromEnv({ registry: registry, brokerDir: brokerDir });
+  } catch (err) {
+    console.error('Broker Registry API not started:', err.message);
+  }
+  var sweepMs = Number(process.env.BROKER_SESSION_SWEEP_MS || 30000);
+  if (enableTLSCertificate && sweepMs > 0) {
+    setInterval(function() {
+      try {
+        registry.sweepSessions();
+      } catch (err) {
+        console.error('Session sweep failed:', err.message);
+      }
+    }, sweepMs).unref();
+  }
+}
+
 async function startBroker() {
   var { Aedes } = await import('aedes');
   aedes = await Aedes.createBroker({
@@ -770,6 +836,8 @@ async function startBroker() {
   aedes.on('client', function(client) {
      // console.log('client connected');
   });
+
+  startRegistry();
 
   // fired when a message is received
   aedes.on('publish', function(packet, client) {

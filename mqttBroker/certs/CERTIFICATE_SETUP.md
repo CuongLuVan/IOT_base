@@ -179,11 +179,22 @@ Với DeviceIOT (ESP32), có thể nạp qua `POST /setup` của host-post. Gử
 
 ## Lưu certificate từ trang quản lý
 
-Khi tạo client bằng `saveCertificateMqtt` (`web_manager/server/controllers/document.controller.js`), hệ thống tự tạo `<clientId>.key` (ECDSA P-256, PKCS#8), `<clientId>.csr`, `<clientId>.crt` và `<clientId>.cnf` trong thư mục `MQTT_CERTS` (thư mục `certs`), ký bằng `ca.key` hiện có. Certificate có thời hạn 3650 ngày; fingerprint SHA-256 được tính từ certificate vừa tạo.
+`saveCertificateMqtt` (`web_manager`) không còn ký bằng `ca.key` và không ghi file JSON của broker. Luồng mới (chi tiết: `docs/MQTT_PROVISIONING.md`):
 
-Hệ thống cũng tự cập nhật `mqtt_device_certs.json`, `mqtt_message_auth.json`, `mqtt_client_ids.json`, `mqtt_users.json` và `mqtt_acl.json` trong thư mục cha của `MQTT_CERTS`; các file JSON này không nằm trong `certs`. Quyền publish và subscribe trong ACL lấy từ các topic được nhập khi tạo client. Broker cần khởi động lại sau khi thêm client.
+1. web_manager sinh key ECDSA P-256 trong bộ nhớ cho ESP (firmware chưa hỗ trợ CSR) và tạo CSR `CN=<clientId>`.
+2. PKI service (`PkiService/`, máy duy nhất giữ `ca.key`) ký CSR qua HTTPS + mTLS, kiểm tra giới hạn EEPROM (`ca.crt` ≤ 703 B, certificate ≤ 767 B; key SEC1 ≤ 255 B do web_manager kiểm tra).
+3. Broker Registry (`mqttBroker/registry`, chạy trên máy broker) ghi `mqtt_device_certs.json`, `mqtt_client_ids.json`, `mqtt_acl.json`, `mqtt_message_auth.json`, `mqtt_users.json`, đọc lại để xác nhận. Broker đọc lại các file ở mỗi kết nối, không cần khởi động lại.
+4. Chỉ khi broker xác nhận (trạng thái `ACTIVE`) web_manager mới trả key cho người tạo; key được niêm phong tạm trong DB, tối đa 3 lần nhận, hết hạn sau 30 phút và bị xóa khi xác nhận đã nạp vào thiết bị.
 
-`ca.key` trong `MQTT_CERTS` phải là CA ECDSA P-256 tạo ở bước 2, vì broker (`enableECDSA`) từ chối client có chứng chỉ ký bằng khóa khác loại.
+Backend (web_manager, mqttClient, AI_server) tự sinh key trên máy của mình bằng `tools/mqtt-enroll.js` và chỉ gửi CSR.
+
+Trước khi thay đổi cấu trúc CA (đổi root, thêm intermediate, đổi khóa CA), chạy:
+
+```bash
+node PkiService/bin/check-ca-chain.js --chain ca-chain.pem --key ca.key --candidate new-chain.pem
+```
+
+Lệnh từ chối CA không phải ECDSA P-256, chain sai chữ ký, CA hết hạn, khóa không khớp, root lớn hơn vùng EEPROM 703 B, và báo khi root thay đổi (khi đó mọi thiết bị phải được nạp lại CA trước khi chuyển).
 
 ## Cách 2: script PowerShell
 

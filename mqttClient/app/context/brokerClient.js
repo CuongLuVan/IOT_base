@@ -1,15 +1,16 @@
 // MQTT connection of the context engine to mqttBroker/MqttBroker1885.js.
 // The broker requires mutual TLS with an ECDSA P-256 client certificate
-// registered for the clientId in mqtt_device_certs.json, "timestamp" + "nonce"
-// in every JSON publish, and the topics of that clientId in mqtt_acl.json.
+// registered for the clientId (Broker Registry), "timestamp" + "nonce" in every
+// JSON publish, and the topics of that clientId in its broker ACL.
 //
 // Environment (separate from LissenAndReply.js, which uses MQTT_CLIENT_ID):
 //   MQTT_HOST, MQTT_PORT
 //   MQTT_CONTEXT_CLIENT_ID          default iot_context
-//   MQTT_CERTS                      folder with ca.crt, <clientId>.crt/.key
-//   MQTT_CA_CERT, MQTT_CONTEXT_CERT, MQTT_CONTEXT_KEY   explicit paths (optional)
+//   MQTT_CONTEXT_CREDENTIALS_DIR    this clientId's own folder (tools/mqtt-enroll.js):
+//                                   ca.crt, client.crt, client.key
+//   MQTT_CONTEXT_CA, MQTT_CONTEXT_CERT, MQTT_CONTEXT_KEY   explicit paths (optional)
 //   MQTT_REPLAY_PROTECTION=false    no timestamp/nonce (broker enableAttack=false)
-//   MQTT_HMAC_SECRET, MQTT_HMAC_KEY_ID   HMAC signature (mqtt_message_auth.json)
+//   MQTT_HMAC_SECRET, MQTT_HMAC_KEY_ID   HMAC signature (key registered with the broker)
 require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
@@ -39,11 +40,12 @@ class BrokerClient extends EventEmitter {
     this.sent = new Map();  // payload text -> time, to recognise our own commands
   }
 
+  // Separate clientId => separate key and certificate (never shared with the logger).
   readCredential(envName, fileName) {
-    const certDir = process.env.MQTT_CERTS || path.resolve(__dirname, '..', '..', '..', 'mqttBroker', 'certs');
-    const file = process.env[envName] || path.join(certDir, fileName);
+    const dir = process.env.MQTT_CONTEXT_CREDENTIALS_DIR || path.resolve(__dirname, '..', '..', 'credentials', 'mqtt-context');
+    const file = process.env[envName] || path.join(dir, fileName);
     if (!fs.existsSync(file)) {
-      throw new Error('MQTT credential not found: ' + file + ' (set ' + envName + ' or MQTT_CERTS)');
+      throw new Error('MQTT credential not found: ' + file + ' (set ' + envName + ' or MQTT_CONTEXT_CREDENTIALS_DIR; enrol with tools/mqtt-enroll.js)');
     }
     return fs.readFileSync(file);
   }
@@ -54,9 +56,9 @@ class BrokerClient extends EventEmitter {
     const port = Number(process.env.MQTT_PORT || 1885);
     this.client = mqtt.connect('mqtts://' + host + ':' + port, {
       clientId: this.clientId,
-      ca: this.readCredential('MQTT_CA_CERT', 'ca.crt'),
-      cert: this.readCredential('MQTT_CONTEXT_CERT', this.clientId + '.crt'),
-      key: this.readCredential('MQTT_CONTEXT_KEY', this.clientId + '.key'),
+      ca: this.readCredential('MQTT_CONTEXT_CA', 'ca.crt'),
+      cert: this.readCredential('MQTT_CONTEXT_CERT', 'client.crt'),
+      key: this.readCredential('MQTT_CONTEXT_KEY', 'client.key'),
       rejectUnauthorized: true,
       clean: true,
       reconnectPeriod: 5000,

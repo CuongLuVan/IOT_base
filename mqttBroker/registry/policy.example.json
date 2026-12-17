@@ -1,0 +1,4 @@
+{
+  "web_manager": ["broker:register", "broker:acl", "broker:revoke", "broker:read"],
+  "monitoring": ["broker:read"]
+}

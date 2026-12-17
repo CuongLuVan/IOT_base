@@ -98,7 +98,7 @@ class MqttService extends EventEmitter {
           clean,
           reconnectPeriod: 5000,
           connectTimeout: 10000,
-          ...tlsOptions(urlProtocol, clientId),
+          ...tlsOptions(urlProtocol),
         });
 
         let settled = false;
@@ -145,7 +145,7 @@ class MqttService extends EventEmitter {
           this._logEvent('ERROR', { error: err.message });
           if (isCredentialRejection(err)) {
             // Retrying would only add failures for the broker's brute-force
-            // protection: check mqtt_device_certs.json for this clientId.
+            // protection: check the registration of this clientId (GET /api/mqtt-clients/:clientId).
             client.end(true);
           }
           if (!settled) {
@@ -235,7 +235,7 @@ class MqttService extends EventEmitter {
         if (Array.isArray(granted) && granted.some((g) => g.qos >= 128)) {
           // SUBACK 0x80: the broker refused the topic.
           this._logEvent('SUBSCRIBE_REJECTED', { topic: t });
-          return reject(new Error(`Broker từ chối subscribe ${t}: clientId chưa được phép trong mqtt_acl.json`));
+          return reject(new Error(`Broker từ chối subscribe ${t}: ACL của clientId trên broker không cho phép (cập nhật qua /api/mqtt-clients/:clientId/acl)`));
         }
         if (!this.subscriptions.includes(t)) this.subscriptions.push(t);
         this._logEvent('SUBSCRIBE', { topic: t, qos: q, granted });

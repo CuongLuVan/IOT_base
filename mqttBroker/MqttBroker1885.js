@@ -82,8 +82,11 @@ if (enable_TLS_SSL) {
 // client certificates against the mapping file `mqtt_device_certs.json`.
 var tlsOptionsExtended = {
   caPath: __dirname + '/certs/ca.crt',
-  deviceCertsPath: __dirname + '/mqtt_device_certs.json'
+  deviceCertsPath: __dirname + '/mqtt_device_certs.json',
+  // Written by the Broker Registry (registry/registry.js) on revocation.
+  revokedPath: __dirname + '/mqtt_revoked.json'
 };
+var brokerRegistry = require('./registry');
 
 if (enableTLSCertificate) {
   try {
@@ -310,6 +313,23 @@ function loadBruteForceConfig(callback) {
   });
 }
 
+function readRevokedCertificates(callback) {
+  readJsonFile(tlsOptionsExtended.revokedPath, function(err, value) {
+    if (err && err.code !== 'ENOENT') {
+      // Fail closed: an unreadable deny list must not let revoked certificates in.
+      console.error('Revocation list not loaded:', err.message);
+      callback(err);
+      return;
+    }
+    callback(null, brokerRegistry.revokedSet(err ? null : value));
+  });
+}
+
+function peerCertificateOf(client) {
+  var stream = client && client.connection && client.connection.stream;
+  return stream && typeof stream.getPeerCertificate === 'function' ? stream.getPeerCertificate(true) : null;
+}
+
 function verifyDeviceCertificate(client, identity, callback) {
   if (!identity) {
     callback(false);
@@ -322,28 +342,32 @@ function verifyDeviceCertificate(client, identity, callback) {
       callback(false);
       return;
     }
-
-    var device = Array.isArray(value.devices) && value.devices.find(function(item) {
-      return item && item.clientId === identity;
+    readRevokedCertificates(function(revokedErr, revoked) {
+      if (revokedErr) {
+        callback(false);
+        return;
+      }
+      var device = Array.isArray(value.devices) && value.devices.find(function(item) {
+        return item && item.clientId === identity;
+      });
+      var peer = peerCertificateOf(client);
+      if (enableECDSA && peer && !isEcdsaP256(peer)) {
+        console.warn('mTLS authentication failed for', identity, '- client certificate is not ECDSA P-256');
+        callback(false);
+        return;
+      }
+      // certPolicy: current fingerprint, previous one during a rotation grace
+      // period, never a revoked certificate.
+      var verdict = brokerRegistry.evaluatePeer({
+        entry: device,
+        revoked: revoked,
+        peer: peer && peer.raw ? { fingerprint256: peer.fingerprint256, subjectCN: peer.subject && peer.subject.CN } : null
+      });
+      if (!verdict.ok) {
+        console.warn('mTLS authentication failed for', identity, '(' + verdict.reason + ') peer fingerprint:', peer && peer.fingerprint256);
+      }
+      callback(verdict.ok);
     });
-    var expected = device && (device.fingerprint256 || device.fingerprint || device.subjectCN);
-    var stream = client && client.connection && client.connection.stream;
-    var peer = stream && typeof stream.getPeerCertificate === 'function' ? stream.getPeerCertificate(true) : null;
-    var peerFingerprint = peer && (peer.fingerprint256 || peer.fingerprint);
-    if (enableECDSA && peer && !isEcdsaP256(peer)) {
-      console.warn('mTLS authentication failed for', identity, '- client certificate is not ECDSA P-256');
-      callback(false);
-      return;
-    }
-    var authorized = Boolean(peer && typeof expected === 'string' && (
-      (typeof peerFingerprint === 'string' && peerFingerprint.toLowerCase() === expected.toLowerCase()) ||
-      (peer.subject && peer.subject.CN && expected === peer.subject.CN)
-    ));
-
-    if (!authorized) {
-      console.warn('mTLS authentication failed for', identity, 'peer fingerprint:', peer && peer.fingerprint256);
-    }
-    callback(authorized);
   });
 }
 
@@ -754,4 +778,50 @@ function setup() {
    server.authorizePublish = authorizePublish;
    server.authorizeSubscribe = authorizeSubscribe;
    server.authorizeForward = authorizeForward;
+   startRegistry();
+}
+
+// Live sessions for the Broker Registry: revocation and certificate rotation
+// close them (Mosca keeps connected clients in server.clients by clientId).
+var moscaSessions = {
+  list: function() {
+    var clients = server.clients || {};
+    return Object.keys(clients).map(function(id) {
+      var peer = peerCertificateOf(clients[id]);
+      return {
+        clientId: id,
+        fingerprint256: peer && peer.fingerprint256 ? peer.fingerprint256 : null,
+        subjectCN: peer && peer.subject ? peer.subject.CN : null
+      };
+    });
+  },
+  disconnect: function(clientId, reason) {
+    var client = server.clients && server.clients[clientId];
+    if (!client || typeof client.close !== 'function') return 0;
+    console.warn('Disconnecting MQTT session', clientId, '(' + reason + ')');
+    client.close(function() {}, reason);
+    return 1;
+  }
+};
+
+// BROKER_REGISTRY_PORT enables the HTTPS + mTLS registry API (registry/api.js);
+// the sweep also applies changes made by another process (expired rotation
+// grace periods, revocations) to sessions that are already connected.
+function startRegistry() {
+  var registry = brokerRegistry.createRegistry({ brokerDir: __dirname, sessions: moscaSessions });
+  try {
+    brokerRegistry.startFromEnv({ registry: registry, brokerDir: __dirname });
+  } catch (err) {
+    console.error('Broker Registry API not started:', err.message);
+  }
+  var sweepMs = Number(process.env.BROKER_SESSION_SWEEP_MS || 30000);
+  if (enableTLSCertificate && sweepMs > 0) {
+    setInterval(function() {
+      try {
+        registry.sweepSessions();
+      } catch (err) {
+        console.error('Session sweep failed:', err.message);
+      }
+    }, sweepMs).unref();
+  }
 }

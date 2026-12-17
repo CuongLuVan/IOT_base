@@ -34,7 +34,7 @@ mật khẩu thiết bị `pa` và định dạng firmware. web_manager đóng v
 ```
 HA_DISCOVERY=true
 HA_ACCOUNT=customer_12
-HA_MANAGE_ACL=true            # tự thêm topic vào mqtt_acl.json
+HA_MANAGE_ACL=true            # tự thêm topic vào ACL broker (qua Broker Registry API)
 HA_CLIENT_ID=home_assistant   # clientId HA dùng khi kết nối broker
 # HA_DISCOVERY_PREFIX=homeassistant  HA_BASE_TOPIC=iot/ha
 ```

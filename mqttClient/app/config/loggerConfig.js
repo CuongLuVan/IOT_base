@@ -64,7 +64,9 @@ if (driver === 'mongodb') {
 
 // ---- MQTT broker (mqttBroker/MqttBroker1885.js, mutual TLS) -----------------------------
 const clientId = text('MQTT_CLIENT_ID', 'iot_data_logger');
-const certDir = text('MQTT_CERTS', path.resolve(ROOT, '..', 'mqttBroker', 'certs'));
+// This service's own credentials (tools/mqtt-enroll.js: ca.crt, client.crt,
+// client.key). Never the broker / PKI certificate folder.
+const credentialsDir = text('MQTT_CREDENTIALS_DIR', path.resolve(ROOT, 'credentials', 'mqtt'));
 
 /** Connection string without password, for logs. */
 function redact(value) {
@@ -84,12 +86,12 @@ module.exports = Object.freeze({
     host: text('MQTT_HOST', 'localhost'),
     port: int('MQTT_PORT', 1885, 1, 65535),
     clientId,
-    // Topic filters allowed for this clientId in mqtt_acl.json ('#' is refused).
+    // Topic filters allowed for this clientId by its broker ACL ('#' is refused).
     topics: list('MQTT_SUBSCRIBE_TOPICS', 'pub_c/+,devices/+/data,iot/power/#,iot/alert/#'),
     qos: int('LOGGER_MQTT_QOS', 1, 0, 2),
-    caFile: text('MQTT_CA_CERT', path.join(certDir, 'ca.crt')),
-    certFile: text('MQTT_CLIENT_CERT', path.join(certDir, `${clientId}.crt`)),
-    keyFile: text('MQTT_CLIENT_KEY', path.join(certDir, `${clientId}.key`)),
+    caFile: text('MQTT_TLS_CA', text('MQTT_CA_CERT', path.join(credentialsDir, 'ca.crt'))),
+    certFile: text('MQTT_TLS_CERT', text('MQTT_CLIENT_CERT', path.join(credentialsDir, 'client.crt'))),
+    keyFile: text('MQTT_TLS_KEY', text('MQTT_CLIENT_KEY', path.join(credentialsDir, 'client.key'))),
     // Only needed when the broker runs without mTLS (mqtt_users.json).
     username: text('MQTT_USERNAME', undefined),
     password: text('MQTT_PASSWORD', undefined),

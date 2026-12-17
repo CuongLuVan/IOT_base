@@ -1,0 +1,19 @@
+{
+  "name": "iot-pki-service",
+  "version": "1.0.0",
+  "description": "Signs ECDSA P-256 MQTT client certificates from CSRs; the only holder of the CA private key.",
+  "main": "server.js",
+  "license": "MIT",
+  "scripts": {
+    "start": "node server.js",
+    "check-ca": "node bin/check-ca-chain.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "iot-mqtt-credentials": "file:../packages/mqtt-credentials",
+    "iot-service-mesh": "file:../packages/service-mesh"
+  },
+  "engines": {
+    "node": ">= 16"
+  }
+}

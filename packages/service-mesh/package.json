@@ -1,0 +1,13 @@
+{
+  "name": "iot-service-mesh",
+  "version": "1.0.0",
+  "description": "mTLS service-to-service HTTPS server/client with scope authorisation, retries and idempotency.",
+  "main": "index.js",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">= 16"
+  }
+}

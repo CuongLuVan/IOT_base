@@ -9,10 +9,20 @@ const path = require('path');
 const knexFactory = require('knex');
 const migration = require('../server/migrations/20261217100000_device_access.js');
 const policy = require('../server/services/deviceAccess/policy.js');
-const brokerFiles = require('../server/services/brokerFiles.js');
+const { createRegistry } = require('../../mqttBroker/registry');
 const { createDeviceAccessService } = require('../server/services/deviceAccess/deviceAccessService.js');
 
 const silent = { warn() {}, info() {}, error() {} };
+
+// The account ACL goes through the Broker Registry (in-process here; HTTPS + mTLS
+// in production, services/deviceAccess/index.js syncBroker).
+const ACCOUNT_RULE_SOURCE = 'web_manager/device_access';
+function syncAccountRule(dir, clientId, account, rule) {
+  return createRegistry({ brokerDir: dir, log: silent }).updateAcl(clientId, {
+    publish: rule.publish, subscribe: rule.subscribe, mode: 'replace',
+    source: ACCOUNT_RULE_SOURCE, ownedSource: true, meta: { account, devices: rule.devices },
+  });
+}
 
 async function db() {
   const k = knexFactory({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true, pool: { min: 1, max: 1 } });
@@ -50,7 +60,7 @@ async function rig({ verify } = {}) {
       verified.push(d);
       if (d.mqtt_pass !== 'devpass') { const e = new Error('sai mật khẩu'); e.status = 403; throw e; }
     }),
-    syncBroker: async (account, rule) => brokerFiles.syncAccountRule(dir, policy.accountClientId(account), account, rule),
+    syncBroker: async (account, rule) => syncAccountRule(dir, policy.accountClientId(account), account, rule),
   });
   return { k, dir, svc, verified };
 }
@@ -76,19 +86,19 @@ test('policy: roles, invite / revoke rules, account rule topics', () => {
   assert.deepEqual(rule.devices.map((d) => d.mqtt_microservice_id), [1, 2]);
 });
 
-test('broker files: account rule written, replaced, removed; foreign rule never overwritten', () => {
+test('broker registry: account rule written, replaced, removed; foreign rule never overwritten', () => {
   const dir = brokerDir();
-  brokerFiles.syncAccountRule(dir, 'acc_customer_1', 'customer_1', { publish: ['sub_c/dev1'], subscribe: ['pub_c/dev1'], devices: [] });
+  syncAccountRule(dir, 'acc_customer_1', 'customer_1', { publish: ['sub_c/dev1'], subscribe: ['pub_c/dev1'], devices: [] });
   let acl = readAcl(dir);
   assert.equal(acl.rules.length, 3);
-  assert.equal(acl.rules[2].source, brokerFiles.ACCOUNT_RULE_SOURCE);
-  brokerFiles.syncAccountRule(dir, 'acc_customer_1', 'customer_1', { publish: [], subscribe: ['pub_c/dev1'], devices: [] });
+  assert.equal(acl.rules[2].source, ACCOUNT_RULE_SOURCE);
+  syncAccountRule(dir, 'acc_customer_1', 'customer_1', { publish: [], subscribe: ['pub_c/dev1'], devices: [] });
   acl = readAcl(dir);
   assert.equal(acl.rules.filter((r) => r.clientId === 'acc_customer_1').length, 1, 'one rule per account (broker uses the last match)');
   assert.deepEqual(acl.rules[2].publish, []);
-  brokerFiles.syncAccountRule(dir, 'acc_customer_1', 'customer_1', { publish: [], subscribe: [], devices: [] });
+  syncAccountRule(dir, 'acc_customer_1', 'customer_1', { publish: [], subscribe: [], devices: [] });
   assert.equal(readAcl(dir).rules.length, 2);
-  assert.throws(() => brokerFiles.syncAccountRule(dir, 'dev1', 'customer_1', { publish: ['x'], subscribe: [], devices: [] }), /not managed/);
+  assert.throws(() => syncAccountRule(dir, 'dev1', 'customer_1', { publish: ['x'], subscribe: [], devices: [] }), /not managed/);
   assert.equal(fs.readdirSync(dir).filter((f) => f.endsWith('.tmp')).length, 0);
 });
 
@@ -156,7 +166,7 @@ test('expired invitation, inviter lost rights, manager limits', async () => {
   const dir = brokerDir();
   const svc = createDeviceAccessService({
     db: k, log: silent, now: () => clock, verifyDevice: async () => {},
-    syncBroker: async (a, rule) => brokerFiles.syncAccountRule(dir, policy.accountClientId(a), a, rule),
+    syncBroker: async (a, rule) => syncAccountRule(dir, policy.accountClientId(a), a, rule),
   });
   try {
     const { mqtt_microservice_id: id } = await svc.pair('customer_1', 1, PAIR);

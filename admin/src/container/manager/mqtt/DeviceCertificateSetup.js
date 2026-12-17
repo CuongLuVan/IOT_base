@@ -1,7 +1,7 @@
 import React from 'react';
 import { Button, Divider, Grid, Paper, TextField, Typography } from '@material-ui/core';
 import Swal from 'sweetalert2';
-import { saveCertificateMqtt } from '../../../api/httpBaseUtil';
+import { confirmMqttKeyHandover, saveCertificateMqtt } from '../../../api/httpBaseUtil';
 
 // DeviceIOT hotspot (NetWork_Wifi::setupHostPost): SSID/password "setup_now",
 // web server on the soft AP address.
@@ -143,6 +143,10 @@ const DeviceCertificateSetup = () => {
         throw new Error(reply.error || 'HTTP ' + response.status);
       }
       Swal.fire('Đã gửi tới device', 'Device đã lưu cấu hình và đang khởi động lại.', 'success');
+      // The device holds the key now: close the handover so the server forgets it.
+      if (result && result.handover && result.handover.token) {
+        confirmMqttKeyHandover(result.handover.token).catch(() => {});
+      }
     } catch (error) {
       if (error instanceof TypeError) {
         submitFormToDevice(url, body);

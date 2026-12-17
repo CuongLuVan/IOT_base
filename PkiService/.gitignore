@@ -1,0 +1,4 @@
+# Issued-certificate registry, idempotency store and the CA key stay on the PKI host.
+data/
+node_modules/
+*.key

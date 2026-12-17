@@ -12,7 +12,7 @@ const policy = require('./policy.js');
  *                 kết nối broker bằng chứng chỉ mTLS riêng, nên câu trả lời chứng minh người
  *                 ghép nối biết mật khẩu đang cài trên thiết bị (lấy từ trang setup AP khi cầm
  *                 thiết bị trong tay). Sai mật khẩu -> lỗi 403, không trả lời -> 504.
- *   syncBroker    (accountKey, rule) -> ghi rule ACL của tài khoản (brokerFiles.syncAccountRule)
+ *   syncBroker    (accountKey, rule) -> cập nhật rule ACL của tài khoản qua Broker Registry API
  *   assignRoom    optional (deviceId, roomId, actor) -> gán phòng (room.controller)
  *
  * Chủ sở hữu được lưu ở cả mqtt_microservice.mqtt_user (mọi code cũ dùng cột này) và

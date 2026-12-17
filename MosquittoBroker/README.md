@@ -2,8 +2,17 @@
 
 Mosquitto 2.x port of `mqttBroker/MqttBroker1885.js`. It uses the same port
 (1885), the certificates in `mqttBroker/certs` and the `mqttBroker/mqtt_*.json`
-rule files, so devices created by web_manager (`saveCertificateMqtt`) can
+rule files, so devices registered through the Broker Registry
+(`mqttBroker/registry`, called by web_manager `saveCertificateMqtt`) can
 connect without restarting the broker.
+
+Limitations compared with MqttBroker1885 / AedesBroker: the plugin does not
+read `mqtt_revoked.json` nor `previousFingerprint256` (rotation grace), and the
+registry cannot close live Mosquitto sessions. A revoked client is refused at
+its next connection (its entry is removed from `mqtt_device_certs.json`), but an
+open session stays until it reconnects; restart Mosquitto (or run it with a
+short `max_keepalive`) after an urgent revocation, or use MqttBroker1885 /
+AedesBroker when immediate disconnection is required.
 
 | Node.js broker               | Mosquitto                                             |
 |------------------------------|-------------------------------------------------------|

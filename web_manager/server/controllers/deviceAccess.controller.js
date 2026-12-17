@@ -1,8 +1,7 @@
 'use strict';
 const access = require('../services/deviceAccess/index.js');
 const { AccessError } = require('../services/deviceAccess/deviceAccessService.js');
-const brokerFiles = require('../services/brokerFiles.js');
-const mqttPki = require('../services/mqttPki.js');
+const provisioning = require('../services/mqttProvisioning/index.js');
 const accountCredentials = require('../services/deviceAccess/accountCredentials.js');
 const rooms = require('./room.controller.js');
 
@@ -58,7 +57,7 @@ function publicDevice(d) {
 ctrl.list = handle('list devices', async (req) => ({ devices: (await access.listAccessible(account(req))).map(publicDevice) }));
 
 async function autoIssueCredentials(req) {
-  if (!process.env.MQTT_CERTS) return { issued: false, reason: 'broker_not_configured' };
+  if (!provisioning.isConfigured()) return { issued: false, reason: 'broker_not_configured' };
   try {
     const out = await credentialsService().ensure(account(req));
     if (out.created) auditCredentials(req, 'auto-issued', out.clientId);
@@ -74,7 +73,7 @@ ctrl.pair = handle('pair device', async (req) => {
   const result = await access.pair(account(req), req.currentUser.users_id, Object.assign({}, b, { room_id: null }));
   if (b.room_id) result.room = await callRoomHandler(req, b.room_id, result.mqtt_microservice_id);
   // First device of the account: issue its MQTTS certificate so the user can connect
-  // directly (kept in MQTT_CERTS; the page fetches it with mqtt-credentials/get).
+  // directly (key kept sealed by web_manager; the page fetches it with mqtt-credentials/get).
   result.mqtt = await autoIssueCredentials(req);
   return result;
 });
@@ -108,18 +107,17 @@ ctrl.brokerSync = handle('sync broker ACL', async (req) => access.syncAccount(ac
 
 /**
  * Direct MQTTS for the user account (item 10, docs/DeviceAccess.md): an ECDSA P-256
- * client certificate with CN "acc_<account>" signed by the broker CA, registered in
- * mqtt_device_certs.json / mqtt_client_ids.json; its ACL is the account rule.
- * The files stay in MQTT_CERTS, so the account can fetch them again after a new
- * login (mqtt-credentials/get). rotate: true replaces the certificate (the old
- * fingerprint stops working at the next connection).
+ * client certificate with CN "acc_<account>" issued through services/mqttProvisioning
+ * (PKI service signs, Broker Registry confirms); its ACL is the account rule.
+ * web_manager keeps the account key sealed, so the account can fetch it again after
+ * a new login (mqtt-credentials/get). rotate: true replaces the certificate and
+ * closes the sessions of the old one at once.
  */
 function credentialsService() {
-  const svc = accountCredentials.fromEnv({
-    pki: mqttPki, brokerFiles, syncAccount: access.syncAccount, clientIdOf: access.policy.accountClientId,
+  if (!provisioning.isConfigured()) throw new AccessError(503, 'broker_not_configured', 'PKI_URL / BROKER_REGISTRY_URL chưa được cấu hình trên máy chủ.');
+  return accountCredentials.fromEnv({
+    provisioning: provisioning.get(), syncAccount: access.syncAccount, clientIdOf: access.policy.accountClientId,
   });
-  if (!svc) throw new AccessError(503, 'broker_not_configured', 'MQTT_CERTS chưa được cấu hình trên máy chủ.');
-  return svc;
 }
 
 function auditCredentials(req, action, clientId) {
@@ -135,7 +133,7 @@ ctrl.mqttCredentials = handle('issue MQTT credentials', async (req) => {
 // After login: {issued:false} or the certificate; the private key only with include_key.
 ctrl.getMqttCredentials = handle('read MQTT credentials', async (req) => {
   const includeKey = body(req).include_key === true;
-  const out = credentialsService().describe(account(req), { includeKey });
+  const out = await credentialsService().describe(account(req), { includeKey });
   if (includeKey && out.issued) auditCredentials(req, 'downloaded', out.clientId);
   return out;
 });

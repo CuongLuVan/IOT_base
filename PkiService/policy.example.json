@@ -1,0 +1,4 @@
+{
+  "web_manager": ["pki:sign", "pki:revoke", "pki:read"],
+  "monitoring": ["pki:read"]
+}

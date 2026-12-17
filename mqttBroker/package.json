@@ -4,6 +4,11 @@
     "events": "^3.3.0",
     "fs": "^0.0.1-security",
     "mosca": "^2.8.3",
-    "parse-json": "^8.3.0"
+    "parse-json": "^8.3.0",
+    "iot-service-mesh": "file:../packages/service-mesh"
+  },
+  "scripts": {
+    "start": "node MqttBroker1885.js",
+    "test": "node --test test/*.test.js"
   }
 }

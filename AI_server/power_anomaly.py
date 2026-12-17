@@ -17,16 +17,17 @@ except ImportError:
     pass
 
 # Connection to mqttBroker/MqttBroker1885.js: MQTTS + mTLS with the ECDSA P-256
-# certificate of CLIENT_ID (registered in mqtt_device_certs.json, topics
-# allowed in mqtt_acl.json).
+# certificate of CLIENT_ID (registered through the Broker Registry; topics from
+# its broker ACL). Credentials of THIS service only, enrolled with
+# tools/mqtt-enroll.js (the key is generated on this host).
 BROKER = os.environ.get("MQTT_HOST", "localhost")
 PORT = int(os.environ.get("MQTT_PORT", "1885"))
 CLIENT_ID = os.environ.get("MQTT_CLIENT_ID", "iot_ai_control")
-CERT_DIR = os.environ.get("MQTT_CERTS",
-                          os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "mqttBroker", "certs"))
-CA_CERT = os.environ.get("MQTT_CA_CERT") or os.path.join(CERT_DIR, "ca.crt")
-CLIENT_CERT = os.environ.get("MQTT_CLIENT_CERT") or os.path.join(CERT_DIR, f"{CLIENT_ID}.crt")
-CLIENT_KEY = os.environ.get("MQTT_CLIENT_KEY") or os.path.join(CERT_DIR, f"{CLIENT_ID}.key")
+CREDENTIALS_DIR = os.environ.get("MQTT_CREDENTIALS_DIR",
+                                 os.path.join(os.path.dirname(os.path.abspath(__file__)), "credentials", "mqtt"))
+CA_CERT = os.environ.get("MQTT_TLS_CA") or os.environ.get("MQTT_CA_CERT") or os.path.join(CREDENTIALS_DIR, "ca.crt")
+CLIENT_CERT = os.environ.get("MQTT_TLS_CERT") or os.environ.get("MQTT_CLIENT_CERT") or os.path.join(CREDENTIALS_DIR, "client.crt")
+CLIENT_KEY = os.environ.get("MQTT_TLS_KEY") or os.environ.get("MQTT_CLIENT_KEY") or os.path.join(CREDENTIALS_DIR, "client.key")
 TOPIC = os.environ.get("MQTT_SUBSCRIBE_TOPIC", "iot/power/machine1")
 ALERT_TOPIC = os.environ.get("MQTT_ALERT_TOPIC", "iot/alert/machine1")
 

@@ -39,4 +39,6 @@ app.use('/change-lang/:lang', (req, res) => {
 
 app.listen(app.get('port'), app.get('host'), () => {
   console.log('Server is running at http://' + app.get('host') + ':' + app.get('port'));
+  // Periodic DB <-> PKI <-> broker reconciliation of MQTT client provisioning.
+  require('./services/mqttProvisioning/index.js').startReconciler();
 });

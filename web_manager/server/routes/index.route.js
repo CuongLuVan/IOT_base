@@ -34,6 +34,7 @@ router.use('/rooms', roomRoutes);
 router.use('/locations', locationRoutes);
 router.use('/iot', roomIotDataRoutes);
 router.use('/device-access', require('./deviceAccess.route.js'));
+router.use('/mqtt-clients', require('./mqttClients.route.js'));
 router.use('/energy', require('./energy.route.js'));
 
 module.exports = router;

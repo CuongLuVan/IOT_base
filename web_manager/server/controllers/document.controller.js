@@ -3,11 +3,7 @@ const DocumentFileAndFloder = require('../models/DocumentFileAndFloder.js');
 var documentFileAndFloder =new DocumentFileAndFloder();
 const {getRamdomData} = require('../utils/utilsString.js');
 const {getLanggue} = require('../utils/Validate.js');
-const crypto = require('crypto');
-const fs = require('fs');
-const path = require('path');
-const brokerFiles = require('../services/brokerFiles.js');
-const {runOpenSSL, RESERVED_CERT_NAMES, MTLS_LIMITS, cleanPem, getCertificatePaths, readCertificateFiles, writePem, issueClientCertificate} = require('../services/mqttPki.js');
+const mqttCertificates = require('./mqttCertificate.controller.js');
 
 var squel = require("squel");
 const knex = require('../config/knex.js');
@@ -542,154 +538,9 @@ documentCtrl.getRamdomContent  = async function(req,res) {
 }
 
 
-function getMqttIdentity(body) {
-    const fallbackId = body.type == null ? "" : String(Number(body.type) + 10);
-    const mqttId = String(body.mqtt_id || fallbackId).trim();
-    if (!/^[A-Za-z0-9_.-]{1,40}$/.test(mqttId)) {
-        throw new Error("mqtt_id must contain only letters, numbers, dots, underscores, or hyphens.");
-    }
-    return mqttId;
-}
-
-// Device entries in the broker JSON files (services/brokerFiles.js writes them
-// atomically and rolls back on error).
-function saveBrokerSettings(brokerDir, mqttId, config) {
-    brokerFiles.updateBrokerFiles(brokerDir, ["acl", "clientIds", "deviceCerts", "messageAuth", "users"], function(settings) {
-        const publishTopics = config.mqtt_pub ? [config.mqtt_pub] : [];
-        const subscribeTopics = config.mqtt_sub ? [config.mqtt_sub] : [];
-        brokerFiles.upsertEntry(settings.acl.rules, "clientId", mqttId, {
-            clientId: mqttId,
-            publish: publishTopics,
-            subscribe: subscribeTopics,
-        });
-        brokerFiles.upsertEntry(settings.clientIds.clients, "clientId", mqttId, {
-            clientId: mqttId,
-            username: config.mqtt_user,
-            label: config.content,
-        });
-        brokerFiles.upsertEntry(settings.deviceCerts.devices, "clientId", mqttId, {
-            clientId: mqttId,
-            fingerprint256: config.fingerprint256,
-        });
-        brokerFiles.upsertEntry(settings.users.users, "username", config.mqtt_user, {
-            username: config.mqtt_user,
-            password: config.mqtt_pass,
-        });
-        settings.messageAuth.keys[mqttId] = config.messageAuthKey;
-    });
-}
-
-function certificateResponse(files) {
-    return {
-        files,
-        caCertificate: files.caCertificate.content,
-        certificate: files.certificate.content,
-        privateKey: files.privateKey.content,
-        deviceKey: files.deviceKey.content,
-        client_dir: files.certificate.content,
-    };
-}
-
-documentCtrl.saveCertificateMqtt  = async function(req,res) {
-    const createdFiles = [];
-    let paths = null;
-    try {
-        const body = req.body || {};
-        const mqttId = getMqttIdentity(body);
-        if (RESERVED_CERT_NAMES.includes(mqttId.toLowerCase())) {
-            throw new Error("mqtt_id is reserved: " + mqttId);
-        }
-        const requiredFields = ["content", "mqtt_pub", "mqtt_sub", "mqtt_user", "mqtt_pass"];
-        const config = {};
-        requiredFields.forEach(function(field) {
-            config[field] = body[field] == null ? "" : String(body[field]).trim();
-            if (config[field].length > 40) {
-                throw new Error(field + " must be 40 characters or fewer.");
-            }
-        });
-        if (!config.mqtt_user || !config.mqtt_pass) {
-            throw new Error("mqtt_user and mqtt_pass are required.");
-        }
-        config.mqtt_id = mqttId;
-
-        const certDir = process.env.MQTT_CERTS;
-        if (!certDir) {
-            throw new Error("MQTT_CERTS is not configured.");
-        }
-        const certDirectory = path.resolve(certDir);
-        const brokerDir = path.dirname(certDirectory);
-        paths = getCertificatePaths(certDirectory, mqttId);
-
-        if ([paths.certificate, paths.privateKey, paths.deviceKey].some(fs.existsSync)) {
-            throw new Error("An MQTT certificate already exists for this mqtt_id.");
-        }
-        const existing = await knex("mqtt_microservice")
-            .where({mqtt_id: mqttId, deleteflag: 0})
-            .first();
-        if (existing) {
-            throw new Error("An active MQTT record already exists for this mqtt_id.");
-        }
-
-        const issued = issueClientCertificate(certDirectory, mqttId, createdFiles);
-        const files = issued.files;
-        config.fingerprint256 = issued.fingerprint256;
-        config.messageAuthKey = crypto.randomBytes(32).toString("hex");
-
-        const now = knex.fn.now();
-        const insertData = {
-            content: config.content,
-            mqtt_pub: config.mqtt_pub,
-            mqtt_sub: config.mqtt_sub,
-            mqtt_user: config.mqtt_user,
-            mqtt_pass: config.mqtt_pass,
-            mqtt_id: mqttId,
-            created_at: now,
-            updated_at: now,
-            id_created: req.currentUser.users_id,
-            id_updated: req.currentUser.users_id,
-            deleteflag: 0,
-        };
-        const inserted = await knex.transaction(async function(trx) {
-            const result = await trx("mqtt_microservice").insert(insertData);
-            saveBrokerSettings(brokerDir, mqttId, config);
-            return result;
-        });
-        createdFiles.length = 0;
-        returnOKCustom(res, Object.assign({
-            mqtt_microservice_id: inserted[0],
-            mqtt_id: mqttId,
-            fingerprint256: config.fingerprint256,
-            mqtt_message_key: config.messageAuthKey,
-            // The broker re-reads its JSON files on every connection.
-            requiresBrokerRestart: false,
-        }, certificateResponse(files)));
-    } catch (error) {
-        createdFiles.forEach(function(filePath) {
-            fs.rmSync(filePath, {force: true});
-        });
-        console.error("Failed to save MQTT certificate/configuration:", error.message);
-        returnFalse(res, "Unable to save MQTT certificate/configuration.", WarningInfo.ERROR_SERVER);
-    } finally {
-        if (paths) {
-            fs.rmSync(paths.csr, {force: true});
-            fs.rmSync(paths.ext, {force: true});
-        }
-    }
-}
-
-documentCtrl.getCertificateMqtt  = async function(req,res) {
-    try {
-        const mqttId = getMqttIdentity(req.body || {});
-        const certDir = process.env.MQTT_CERTS;
-        if (!certDir) {
-            throw new Error("MQTT_CERTS is not configured.");
-        }
-        const files = readCertificateFiles(getCertificatePaths(path.resolve(certDir), mqttId));
-        returnOKCustom(res, Object.assign({mqtt_id: mqttId}, certificateResponse(files)));
-    } catch (error) {
-        console.error("Failed to read MQTT certificate:", error.message);
-        returnFalse(res, "Unable to read MQTT certificate.", WarningInfo.ERROR_SERVER);
-    }
-}
+// Lớp điều phối: kiểm tra đầu vào + quyền, rồi giao cho dịch vụ provisioning
+// (PKI ký CSR, Broker Registry xác nhận đăng ký). Chi tiết: services/mqttProvisioning.
+documentCtrl.saveCertificateMqtt = mqttCertificates.saveCertificateMqtt;
+documentCtrl.getCertificateMqtt = mqttCertificates.getCertificateMqtt;
 
 module.exports =documentCtrl;

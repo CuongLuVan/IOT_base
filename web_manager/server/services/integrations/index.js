@@ -8,13 +8,14 @@
  *   HA_DISCOVERY=true            Home Assistant MQTT Discovery (haBridge.js)
  *   HA_ACCOUNT=customer_12       account whose devices (own + shared) are exposed
  *   HA_DISCOVERY_PREFIX=homeassistant   HA_BASE_TOPIC=iot/ha
- *   HA_MANAGE_ACL=true           add the needed topics to mqtt_acl.json (web_manager
- *                                rule + HA_CLIENT_ID rule, default home_assistant)
+ *   HA_MANAGE_ACL=true           add the needed topics to the broker ACL through the
+ *                                Broker Registry API (web_manager rule + HA_CLIENT_ID
+ *                                rule, default home_assistant)
  */
 const mqttService = require('../mqtt/mqttService.js');
 const deviceStatus = require('../mqtt/deviceStatusService.js');
 const access = require('../deviceAccess/index.js');
-const brokerFiles = require('../brokerFiles.js');
+const provisioning = require('../mqttProvisioning/index.js');
 const ha = require('./homeAssistant.js');
 const { createHaBridge } = require('./haBridge.js');
 
@@ -29,15 +30,14 @@ function startHomeAssistant() {
   }
   const options = { prefix: process.env.HA_DISCOVERY_PREFIX || 'homeassistant', base: process.env.HA_BASE_TOPIC || 'iot/ha' };
   if (process.env.HA_MANAGE_ACL === 'true') {
-    try {
-      const dir = brokerFiles.brokerDirFromEnv();
-      const topics = ha.aclTopics(options);
-      const webId = (mqttService.options && mqttService.options.clientId) || process.env.MQTT_CLIENT_ID || 'web_manager';
-      brokerFiles.ensureAclTopics(dir, webId, topics.bridge, 'web_manager/home_assistant');
-      brokerFiles.ensureAclTopics(dir, process.env.HA_CLIENT_ID || 'home_assistant', topics.homeAssistant, 'web_manager/home_assistant');
-    } catch (e) {
-      console.warn('[HA] ACL not updated: ' + e.message);
-    }
+    const topics = ha.aclTopics(options);
+    const webId = (mqttService.options && mqttService.options.clientId) || process.env.MQTT_CLIENT_ID || 'web_manager';
+    // merge: adds the topics to the effective rule instead of adding a hiding one.
+    const ensure = (clientId, t) => provisioning.broker().updateAcl(clientId, Object.assign({ mode: 'merge', source: 'web_manager/home_assistant' }, t));
+    Promise.resolve()
+      .then(() => ensure(webId, topics.bridge))
+      .then(() => ensure(process.env.HA_CLIENT_ID || 'home_assistant', topics.homeAssistant))
+      .catch((e) => console.warn('[HA] ACL not updated: ' + e.message));
   }
   return createHaBridge({
     options,

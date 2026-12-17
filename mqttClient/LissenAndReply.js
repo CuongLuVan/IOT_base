@@ -50,7 +50,7 @@ var subscribeTopics = config.mqtt.topics;
 
 function readCredential(file, envName) {
   if (!fs.existsSync(file)) {
-    console.error('MQTT credential not found: ' + file + ' (set ' + envName + ' or MQTT_CERTS)');
+    console.error('MQTT credential not found: ' + file + ' (set ' + envName + ' or MQTT_CREDENTIALS_DIR; enrol with tools/mqtt-enroll.js)');
     process.exit(1);
   }
   return fs.readFileSync(file);
@@ -58,9 +58,9 @@ function readCredential(file, envName) {
 
 var options = {
   clientId: clientId,
-  ca: readCredential(config.mqtt.caFile, 'MQTT_CA_CERT'),
-  cert: readCredential(config.mqtt.certFile, 'MQTT_CLIENT_CERT'),
-  key: readCredential(config.mqtt.keyFile, 'MQTT_CLIENT_KEY'),
+  ca: readCredential(config.mqtt.caFile, 'MQTT_TLS_CA'),
+  cert: readCredential(config.mqtt.certFile, 'MQTT_TLS_CERT'),
+  key: readCredential(config.mqtt.keyFile, 'MQTT_TLS_KEY'),
   rejectUnauthorized: true,
   // Only needed when the broker runs without mTLS (mqtt_users.json).
   username: config.mqtt.username,

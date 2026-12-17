@@ -3,12 +3,8 @@
 // a real Home Assistant must still be connected to confirm entities appear and switch).
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
 const ha = require('../server/services/integrations/homeAssistant.js');
 const { createHaBridge } = require('../server/services/integrations/haBridge.js');
-const brokerFiles = require('../server/services/brokerFiles.js');
 
 const silent = { warn() {}, info() {}, error() {} };
 const dev = (over = {}) => Object.assign({ mqtt_microservice_id: 1, mqtt_id: 'dev1', mqtt_pub: 'pub_c/dev1', mqtt_sub: 'sub_c/dev1', mqtt_pass: 'secret', content: 'Phòng khách', role: 'owner' }, over);
@@ -104,15 +100,5 @@ test('bridge: status -> discovery + state, command -> device, offline, removal',
   assert.equal(await h.bridge.onMessage('pub_c/dev2', JSON.stringify({ se: 2, va: '1,2,3', co: '0,0,0,0' })), null);
 });
 
-test('ensureAclTopics extends the effective rule instead of adding a hiding one', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'broker-'));
-  fs.writeFileSync(path.join(dir, 'mqtt_acl.json'), JSON.stringify({ rules: [{ clientId: 'web_manager', publish: ['sub_c/+'], subscribe: ['pub_c/+'] }] }));
-  const topics = ha.aclTopics();
-  assert.equal(brokerFiles.ensureAclTopics(dir, 'web_manager', topics.bridge, 'x'), 4);
-  assert.equal(brokerFiles.ensureAclTopics(dir, 'web_manager', topics.bridge, 'x'), 0);
-  brokerFiles.ensureAclTopics(dir, 'home_assistant', topics.homeAssistant, 'web_manager/home_assistant');
-  const acl = JSON.parse(fs.readFileSync(path.join(dir, 'mqtt_acl.json'), 'utf8'));
-  assert.equal(acl.rules.length, 2);
-  assert.deepEqual(acl.rules[0].publish, ['sub_c/+', 'homeassistant/#', 'iot/ha/#']);
-  assert.deepEqual(acl.rules[1].subscribe, ['homeassistant/#', 'iot/ha/#']);
-});
+// ACL "merge" (topics added to the effective rule) is tested with the Broker
+// Registry: mqttBroker/test/registry.test.js.

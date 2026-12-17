@@ -4,7 +4,9 @@ const path = require('path');
 const crypto = require('crypto');
 
 /**
- * Cấu hình JSON của broker (mqttBroker/, cùng thư mục cha với MQTT_CERTS).
+ * Cấu hình JSON của broker (thư mục mqttBroker/). CHỈ chạy trên máy broker:
+ * web_manager và các backend khác thay đổi cấu hình qua Broker Registry API
+ * (registry/api.js, HTTPS + mTLS), không bao giờ ghi các file này từ xa.
  * MqttBroker1885.js / AedesBroker / Mosquitto plugin đọc lại các file này ở MỖI
  * lần kết nối / publish / subscribe, nên ghi xong là có hiệu lực, không cần restart.
  *
@@ -18,14 +20,16 @@ const FILES = {
   deviceCerts: { name: 'mqtt_device_certs.json', array: 'devices' },
   users: { name: 'mqtt_users.json', array: 'users' },
   messageAuth: { name: 'mqtt_message_auth.json', object: 'keys' },
+  // Certificates revoked through the registry: refused at connect even if a stale
+  // entry remains elsewhere. Created on first use.
+  revoked: { name: 'mqtt_revoked.json', array: 'certificates', initial: { certificates: [] } },
 };
 // Rules written by the device-access service carry this marker.
 const ACCOUNT_RULE_SOURCE = 'web_manager/device_access';
 
+// Folder of the broker JSON files (default: mqttBroker/, next to this folder).
 function brokerDirFromEnv() {
-  const certDir = process.env.MQTT_CERTS;
-  if (!certDir) throw new Error('MQTT_CERTS is not configured.');
-  return path.dirname(path.resolve(certDir));
+  return path.resolve(process.env.MQTT_BROKER_DIR || path.join(__dirname, '..'));
 }
 
 function readJson(filePath) {
@@ -34,6 +38,23 @@ function readJson(filePath) {
     throw new Error('Invalid MQTT broker configuration: ' + path.basename(filePath));
   }
   return value;
+}
+
+/** Validated read of FILES (no write); a missing file with an initial value reads as that value. */
+function readBrokerFiles(brokerDir, keys) {
+  const settings = {};
+  for (const key of keys) {
+    const spec = FILES[key];
+    if (!spec) throw new Error('Unknown broker file: ' + key);
+    const file = path.join(brokerDir, spec.name);
+    settings[key] = spec.initial && !fs.existsSync(file) ? JSON.parse(JSON.stringify(spec.initial)) : readJson(file);
+    if (spec.array && !Array.isArray(settings[key][spec.array])) throw new Error('Invalid MQTT broker configuration array: ' + spec.array);
+    if (spec.object) {
+      const v = settings[key][spec.object];
+      if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('Invalid MQTT broker configuration object: ' + spec.object);
+    }
+  }
+  return settings;
 }
 
 /**
@@ -49,6 +70,9 @@ function updateBrokerFiles(brokerDir, keys, mutate) {
     const spec = FILES[key];
     if (!spec) throw new Error('Unknown broker file: ' + key);
     paths[key] = path.join(brokerDir, spec.name);
+    if (spec.initial && !fs.existsSync(paths[key])) {
+      fs.writeFileSync(paths[key], JSON.stringify(spec.initial, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
+    }
     originals[key] = fs.readFileSync(paths[key], 'utf8');
     settings[key] = readJson(paths[key]);
     if (spec.array && !Array.isArray(settings[key][spec.array])) {
@@ -130,4 +154,4 @@ function ensureAclTopics(brokerDir, clientId, topics, source) {
   return added;
 }
 
-module.exports = { FILES, ACCOUNT_RULE_SOURCE, brokerDirFromEnv, updateBrokerFiles, upsertEntry, removeEntries, syncAccountRule, ensureAclTopics, readJson };
+module.exports = { FILES, ACCOUNT_RULE_SOURCE, brokerDirFromEnv, readBrokerFiles, updateBrokerFiles, upsertEntry, removeEntries, syncAccountRule, ensureAclTopics, readJson };

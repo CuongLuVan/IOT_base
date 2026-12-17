@@ -1,6 +1,6 @@
 'use strict';
 const knex = require('../../config/knex.js');
-const brokerFiles = require('../brokerFiles.js');
+const provisioning = require('../mqttProvisioning/index.js');
 const policy = require('./policy.js');
 const deviceStatus = require('../mqtt/deviceStatusService.js');
 const deviceSchedule = require('../mqtt/deviceScheduleService.js');
@@ -19,10 +19,20 @@ async function verifyDevice(device) {
   return deviceSchedule.request(device, { com: 2 }, (data) => data.rc === 2 && (data.va !== undefined || data.co !== undefined));
 }
 
-// MQTT_CERTS unset (no broker on this host): sharing still works in the database
-// and the result reports broker.synced = false; POST /api/device-access/broker-sync retries.
-function syncBroker(account, rule) {
-  return brokerFiles.syncAccountRule(brokerFiles.brokerDirFromEnv(), policy.accountClientId(account), account, rule);
+// Account ACL rules carry this source on the broker; a rule of another source
+// for the same clientId (device / service) is never overwritten.
+const ACCOUNT_RULE_SOURCE = 'web_manager/device_access';
+
+// Broker Registry API (HTTPS + mTLS); web_manager never writes broker files.
+// Registry unreachable / not configured: sharing still works in the database and
+// the result reports broker.synced = false; POST /api/device-access/broker-sync retries.
+async function syncBroker(account, rule) {
+  const result = await provisioning.broker().updateAcl(policy.accountClientId(account), {
+    publish: rule.publish, subscribe: rule.subscribe, mode: 'replace',
+    source: ACCOUNT_RULE_SOURCE, ownedSource: true, meta: { account, devices: rule.devices },
+  });
+  if (!result || result.confirmed !== true) throw new Error('Broker did not confirm the ACL of ' + account + '.');
+  return result;
 }
 
 let assignRoom = null;
@@ -35,4 +45,4 @@ const service = createDeviceAccessService({
   assignRoom: (deviceId, roomId, account) => (assignRoom ? assignRoom(deviceId, roomId, account) : Promise.reject(new Error('room assignment unavailable'))),
 });
 
-module.exports = Object.assign(service, { setRoomAssigner, policy });
+module.exports = Object.assign(service, { setRoomAssigner, policy, ACCOUNT_RULE_SOURCE });
