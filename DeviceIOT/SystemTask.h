@@ -1,5 +1,4 @@
 #pragma once
-
 // Supervision task (docs/SystemTask.md): runs the automation modules
 // (Automation.h) every SYSTEM_TASK_CHECK_INTERVAL_MS, saves their settings,
 // checks the task heartbeats (TaskWatchdog.h) and keeps a telemetry snapshot

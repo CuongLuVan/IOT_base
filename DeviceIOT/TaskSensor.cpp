@@ -1,5 +1,4 @@
 #include "TaskSensor.h"
-
 // One sensor task for every device type. The parts that differ are selected by
 // DEVICE_SERVICE_ID (config_features.h):
 //   DEVICE_SERVICE_DUST             PM-D4 dust sensor over UART

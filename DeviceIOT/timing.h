@@ -1,5 +1,4 @@
 #pragma once
-
 // DeviceIOT (ESP32) task timing, buffer sizes and network limits.
 
 // Schedules compare local time/date in this timezone. Vietnam: 7 * 3600.

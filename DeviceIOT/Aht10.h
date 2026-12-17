@@ -1,7 +1,6 @@
 #pragma once
 
 #include <stdint.h>
-
 // AHT10 temperature / humidity sensor (I2C 0x38). This header holds only the
 // protocol constants and the frame decoder, so it has no Arduino dependency and
 // can be unit tested on the host. The I2C transfers are in TaskSensor.cpp.

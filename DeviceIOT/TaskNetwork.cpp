@@ -1,5 +1,4 @@
 // ESP32-specific network task implementation; DeviceIOT8266 has its own version.
-
 #include "TaskNetwork.h"
 
 #include <ArduinoJson.h>
