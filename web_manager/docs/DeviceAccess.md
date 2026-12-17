@@ -51,11 +51,23 @@ Giao diện: `/mqtt/device/control`, có các nút "+ Thêm thiết bị", "Nh�
 
 ## Broker: MQTTS trực tiếp cho tài khoản (mục 10)
 
-`POST /api/device-access/mqtt-credentials {rotate?}`:
+Chứng chỉ client của tài khoản (`services/deviceAccess/accountCredentials.js`):
 
-- Cấp chứng chỉ ECDSA P-256 với CN `acc_<admin|customer>_<id>`, ký bằng CA của broker.
-- Ghi chứng chỉ vào `mqtt_device_certs.json` và `mqtt_client_ids.json`.
-- Trả về khóa riêng **một lần**.
+- **Tự cấp khi ghép nối thiết bị** (`pair` trả thêm `mqtt: {issued, created, clientId}`),
+  hoặc cấp bằng tay với `POST /api/device-access/mqtt-credentials {rotate?}`.
+  Chứng chỉ ECDSA P-256 có CN `acc_<admin|customer>_<id>`, ký bằng CA broker, ghi vào
+  `mqtt_device_certs.json` và `mqtt_client_ids.json`.
+- **Được lưu trên máy chủ** trong `MQTT_CERTS` (`acc_….crt/.key`). Sau khi đăng nhập
+  (ở bất kỳ trình duyệt nào), trang gọi `POST /api/device-access/mqtt-credentials/get`
+  để lấy client ID, CA, chứng chỉ và địa chỉ broker. Khóa riêng chỉ được trả khi gửi
+  `include_key: true` (lúc người dùng bấm tải); mỗi lần tải đều ghi log.
+- Trình duyệt chỉ lưu phần công khai trong `localStorage` (`mqttAccountCredentials`,
+  gắn với tài khoản đang đăng nhập), **không lưu khóa riêng**.
+- Địa chỉ broker trả cho client: `MQTT_PUBLIC_HOST`/`MQTT_PUBLIC_PORT`, mặc định
+  `MQTT_HOST`/`MQTT_PORT`.
+- Trang web không tự kết nối mqtts được: broker chỉ mở TCP, và JS không gắn được chứng
+  chỉ client vào kết nối. Chứng chỉ dùng cho MQTTX, mosquitto hoặc chương trình riêng
+  (nút "Tải cấu hình (JSON)" có sẵn host, port, client ID, CA, chứng chỉ, khóa).
 
 Rule ACL của tài khoản (`source: web_manager/device_access`) được tính lại sau mỗi lần
 ghép nối, chia sẻ, thu hồi hoặc xóa thiết bị:
@@ -75,6 +87,8 @@ vẫn đang kết nối.
 - Thu hồi quyền **không đổi mật khẩu thiết bị** (`pa`). Người từng có quyền
   `control` biết `pa` vẫn điều khiển được qua LAN. Muốn chặn hẳn, hãy đổi mật khẩu
   thiết bị (com đổi mật khẩu của firmware), rồi cập nhật lại bằng `pair`.
+- Ai lấy được token đăng nhập của tài khoản cũng tải được khóa riêng MQTTS (giống như
+  họ đã điều khiển được thiết bị qua API). Khi nghi lộ token: đăng xuất mọi phiên và cấp lại chứng chỉ.
 - Cấp lại chứng chỉ không ngắt kết nối đang mở; chứng chỉ cũ chỉ bị từ chối ở lần
   kết nối sau.
 - Endpoint cũ `registerDeviceMqtt` (trang cài WiFi) vẫn chưa yêu cầu chứng minh sở hữu.

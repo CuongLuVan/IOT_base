@@ -435,16 +435,30 @@
   <dialog id="mqttsDialog" aria-labelledby="mqttsTitle">
     <form id="mqttsForm" method="dialog" novalidate>
       <h2 id="mqttsTitle">Kết nối MQTTS trực tiếp</h2>
-      <p class="meta" style="margin:0">Cấp chứng chỉ client cho tài khoản này. Với nó, bạn publish/subscribe thẳng tới broker (không qua API): subscribe <code>pub_c/&lt;id&gt;</code> của mọi thiết bị được xem, publish <code>sub_c/&lt;id&gt;</code> của thiết bị được điều khiển. Mỗi bản tin JSON cần <code>timestamp</code> + <code>nonce</code>, và lệnh cần <code>pa</code>.</p>
-      <label class="check"><input type="checkbox" id="mqttsRotate"> Cấp lại (chứng chỉ cũ ngừng hoạt động)</label>
+      <p class="meta" style="margin:0">Chứng chỉ client của tài khoản, được cấp tự động khi thêm thiết bị đầu tiên và lưu trên máy chủ. Đăng nhập ở máy khác vẫn tải lại được. Dùng nó trong MQTTX, mosquitto hoặc chương trình Node/Python để publish/subscribe thẳng tới broker, không qua API: subscribe <code>pub_c/&lt;id&gt;</code> của mọi thiết bị được xem, publish <code>sub_c/&lt;id&gt;</code> của thiết bị được điều khiển. Mỗi bản tin JSON cần <code>timestamp</code> + <code>nonce</code>, và lệnh cần <code>pa</code>. Trình duyệt không tự kết nối mqtts được (broker chỉ mở cổng TCP và trang web không gắn được chứng chỉ client), nên trang này vẫn điều khiển qua API hoặc LAN.</p>
+      <p id="mqttsEmpty" class="meta" hidden>Tài khoản chưa có chứng chỉ MQTTS.</p>
       <div id="mqttsResult" hidden>
-        <div class="field"><span class="label">Client ID</span><div id="mqttsClientId" class="token"></div></div>
-        <div class="field"><span class="label">CA</span><textarea id="mqttsCa" readonly></textarea></div>
-        <div class="field"><span class="label">Chứng chỉ</span><textarea id="mqttsCert" readonly></textarea></div>
-        <div class="field"><span class="label">Khóa riêng (lưu ngay, không hiển thị lại)</span><textarea id="mqttsKey" readonly></textarea></div>
+        <dl>
+          <dt>Client ID</dt><dd id="mqttsClientId" class="token"></dd>
+          <dt>Broker</dt><dd id="mqttsBroker"></dd>
+          <dt>Fingerprint</dt><dd id="mqttsFingerprint" class="meta"></dd>
+          <dt>Hết hạn</dt><dd id="mqttsExpiry"></dd>
+          <dt>Được phép</dt><dd id="mqttsAcl" class="meta"></dd>
+        </dl>
+        <div class="segmented" style="margin-top:12px">
+          <button type="button" class="small" data-download="ca">Tải ca.crt</button>
+          <button type="button" class="small" data-download="cert">Tải chứng chỉ</button>
+          <button type="button" class="small" data-download="key">Tải khóa riêng</button>
+          <button type="button" class="small" data-download="config">Tải cấu hình (JSON)</button>
+        </div>
+        <div class="field" style="margin-top:12px"><span class="label">Ví dụ mosquitto (bản tin cần timestamp + nonce)</span><textarea id="mqttsExample" readonly></textarea></div>
       </div>
       <div id="mqttsError" class="dialog-error"></div>
-      <div class="dialog-actions"><button type="button" id="mqttsSyncBtn">Đồng bộ ACL</button><button type="button" data-close>Đóng</button><button type="submit" id="mqttsSubmit" class="primary">Cấp chứng chỉ</button></div>
+      <div class="dialog-actions">
+        <button type="button" id="mqttsSyncBtn">Đồng bộ ACL</button>
+        <button type="button" data-close>Đóng</button>
+        <button type="submit" id="mqttsSubmit" class="primary">Cấp chứng chỉ</button>
+      </div>
     </form>
   </dialog>
 
@@ -2463,6 +2477,9 @@
           let text = 'Đã ghép nối thiết bị ' + id + '.';
           if (r.room && !r.room.assigned) text += ' Chưa gán được phòng.';
           if (r.broker && r.broker.synced === false) text += ' ACL broker chưa cập nhật (' + (r.broker.error || 'MQTT_CERTS chưa cấu hình') + ').';
+          if (r.mqtt && r.mqtt.issued) text += r.mqtt.created ? ' Đã cấp chứng chỉ MQTTS cho tài khoản (nút “MQTTS ✓”).' : '';
+          else if (r.mqtt && r.mqtt.reason && r.mqtt.reason !== 'broker_not_configured') text += ' Chưa cấp được chứng chỉ MQTTS: ' + r.mqtt.reason + '.';
+          loadCredentials();
           showNotice(text, 'ok');
           await loadStatus();
           openDetail(r.mqtt_microservice_id);
@@ -2486,25 +2503,115 @@
         } catch (error) { dialogError('acceptError', error.message); }
       });
 
-      // ---- direct MQTTS ----
-      $('mqttsOpenBtn').addEventListener('click', function() { dialogError('mqttsError'); $('mqttsResult').hidden = true; $('mqttsDialog').showModal(); });
+      // ---- direct MQTTS: certificate kept on the server, cached here without the key ----
+      // localStorage holds the public part only (client ID, CA, certificate, broker);
+      // the private key is fetched again from the server when the user downloads it.
+      const CRED_CACHE_KEY = 'mqttAccountCredentials';
+      let credentials = null;
+      let credentialAcl = null;
+      function tokenSubject() {
+        try {
+          const claims = JSON.parse(atob(String(authToken() || '').split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+          return String(claims.type || claims.auth_type || '') + ':' + String(claims.sub || claims.users_id || claims.id || '');
+        } catch (e) { return null; }
+      }
+      function readCredentialCache() {
+        try {
+          const c = JSON.parse(localStorage.getItem(CRED_CACHE_KEY) || 'null');
+          return c && c.owner && c.owner === tokenSubject() ? c.data : null;
+        } catch (e) { return null; }
+      }
+      function writeCredentialCache(data) {
+        try {
+          if (!data || !data.issued) { localStorage.removeItem(CRED_CACHE_KEY); return; }
+          const pub = Object.assign({}, data);
+          delete pub.privateKey;
+          localStorage.setItem(CRED_CACHE_KEY, JSON.stringify({owner: tokenSubject(), savedAt: new Date().toISOString(), data: pub}));
+        } catch (e) { /* not cached */ }
+      }
+      function renderCredentials() {
+        const c = credentials;
+        $('mqttsOpenBtn').textContent = c && c.issued ? 'MQTTS ✓' : 'MQTTS trực tiếp';
+        $('mqttsEmpty').hidden = !!(c && c.issued);
+        $('mqttsResult').hidden = !(c && c.issued);
+        $('mqttsSubmit').textContent = c && c.issued ? 'Cấp lại' : 'Cấp chứng chỉ';
+        if (!c || !c.issued) return;
+        const b = c.broker || {};
+        $('mqttsClientId').textContent = c.clientId;
+        $('mqttsBroker').textContent = (b.protocol || 'mqtts') + '://' + b.host + ':' + b.port;
+        $('mqttsFingerprint').textContent = c.fingerprint256 || '';
+        $('mqttsExpiry').textContent = c.notAfter ? new Date(c.notAfter).toLocaleDateString('vi-VN') : '';
+        $('mqttsAcl').textContent = credentialAcl ? 'publish: ' + (credentialAcl.publish.join(', ') || '–') + ' · subscribe: ' + (credentialAcl.subscribe.join(', ') || '–') : 'Bấm “Đồng bộ ACL” để xem.';
+        const sub = credentialAcl && credentialAcl.subscribe[0] || 'pub_c/<id>';
+        const pubTopic = credentialAcl && credentialAcl.publish[0] || 'sub_c/<id>';
+        $('mqttsExample').value =
+          'mosquitto_sub -h ' + b.host + ' -p ' + b.port + ' -i ' + c.clientId + '-sub --cafile ca.crt --cert ' + c.clientId + '.crt --key ' + c.clientId + '.key -t "' + sub + '"\n' +
+          'mosquitto_pub -h ' + b.host + ' -p ' + b.port + ' -i ' + c.clientId + ' --cafile ca.crt --cert ' + c.clientId + '.crt --key ' + c.clientId + '.key -t "' + pubTopic + '" ' +
+          "-m '{\"com\":2,\"pa\":\"<mật khẩu thiết bị>\",\"timestamp\":'$(date +%s%3N)',\"nonce\":\"'$(openssl rand -hex 16)'\"}'";
+      }
+      async function loadCredentials() {
+        try {
+          credentials = await apiAt('device-access', 'mqtt-credentials/get', {});
+          writeCredentialCache(credentials);
+        } catch (error) {
+          // Server unreachable / broker not configured: show the cached public part.
+          credentials = readCredentialCache() || (/MQTT_CERTS/.test(error.message) ? null : credentials);
+        }
+        renderCredentials();
+      }
+      function download(name, text, type) {
+        const url = URL.createObjectURL(new Blob([text], {type: type || 'application/x-pem-file'}));
+        const a = document.createElement('a');
+        a.href = url; a.download = name;
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+      }
+      document.querySelectorAll('[data-download]').forEach(function(btn) {
+        btn.addEventListener('click', async function() {
+          const c = credentials;
+          if (!c || !c.issued) return;
+          dialogError('mqttsError', '');
+          try {
+            const kind = btn.dataset.download;
+            if (kind === 'ca') return download('ca.crt', c.caCertificate);
+            if (kind === 'cert') return download(c.clientId + '.crt', c.certificate);
+            const full = await apiAt('device-access', 'mqtt-credentials/get', {include_key: true});
+            if (kind === 'key') return download(full.clientId + '.key', full.privateKey);
+            const b = full.broker || {};
+            download(full.clientId + '.mqtt.json', JSON.stringify({
+              protocol: b.protocol || 'mqtts', host: b.host, port: b.port, clientId: full.clientId,
+              ca: full.caCertificate, cert: full.certificate, key: full.privateKey, rejectUnauthorized: true,
+              publish: credentialAcl ? credentialAcl.publish : [], subscribe: credentialAcl ? credentialAcl.subscribe : [],
+              note: 'JSON payloads need "timestamp" (ms) and "nonce"; device commands need "pa".',
+            }, null, 2), 'application/json');
+          } catch (error) { dialogError('mqttsError', error.message); }
+        });
+      });
+      $('mqttsOpenBtn').addEventListener('click', function() { dialogError('mqttsError'); renderCredentials(); $('mqttsDialog').showModal(); loadCredentials(); });
       $('mqttsForm').addEventListener('submit', async function(e) {
         e.preventDefault();
+        const rotate = !!(credentials && credentials.issued);
+        if (rotate && !confirm('Cấp lại chứng chỉ? Chứng chỉ cũ sẽ không kết nối được nữa ở lần kết nối sau.')) return;
         $('mqttsSubmit').disabled = true;
         try {
-          const r = await apiAt('device-access', 'mqtt-credentials', {rotate: $('mqttsRotate').checked});
-          $('mqttsClientId').textContent = r.clientId;
-          $('mqttsCa').value = r.caCertificate || '';
-          $('mqttsCert').value = r.certificate || '';
-          $('mqttsKey').value = r.privateKey || '';
-          $('mqttsResult').hidden = false;
-          dialogError('mqttsError', r.broker && r.broker.synced === false ? 'Chứng chỉ đã cấp nhưng ACL chưa đồng bộ: ' + (r.broker.error || '') : '');
+          const r = await apiAt('device-access', 'mqtt-credentials', {rotate: rotate});
+          credentials = r;
+          if (r.acl && r.acl.publish) credentialAcl = r.acl;
+          writeCredentialCache(r);
+          renderCredentials();
+          dialogError('mqttsError', r.acl && r.acl.synced === false ? 'Chứng chỉ đã cấp nhưng ACL chưa đồng bộ: ' + (r.acl.error || '') : '');
         } catch (error) { dialogError('mqttsError', error.message); } finally { $('mqttsSubmit').disabled = false; }
       });
       $('mqttsSyncBtn').addEventListener('click', async function() {
-        try { const r = await apiAt('device-access', 'broker-sync', {}); dialogError('mqttsError', r.synced === false ? 'Chưa đồng bộ: ' + (r.error || '') : ''); if (r.synced !== false) showNotice('Đã đồng bộ ACL broker.', 'ok'); }
-        catch (error) { dialogError('mqttsError', error.message); }
+        try {
+          const r = await apiAt('device-access', 'broker-sync', {});
+          if (r.synced === false) return dialogError('mqttsError', 'Chưa đồng bộ: ' + (r.error || ''));
+          credentialAcl = r;
+          renderCredentials();
+          showNotice('Đã đồng bộ ACL broker.', 'ok');
+        } catch (error) { dialogError('mqttsError', error.message); }
       });
+      if (authToken()) loadCredentials();
 
       // ---- sharing ----
       async function loadShare(device) {

@@ -1,10 +1,9 @@
 'use strict';
-const fs = require('fs');
-const path = require('path');
 const access = require('../services/deviceAccess/index.js');
 const { AccessError } = require('../services/deviceAccess/deviceAccessService.js');
 const brokerFiles = require('../services/brokerFiles.js');
-const { getCertificatePaths, issueClientCertificate } = require('../services/mqttPki.js');
+const mqttPki = require('../services/mqttPki.js');
+const accountCredentials = require('../services/deviceAccess/accountCredentials.js');
 const rooms = require('./room.controller.js');
 
 /**
@@ -58,10 +57,25 @@ function publicDevice(d) {
 
 ctrl.list = handle('list devices', async (req) => ({ devices: (await access.listAccessible(account(req))).map(publicDevice) }));
 
+async function autoIssueCredentials(req) {
+  if (!process.env.MQTT_CERTS) return { issued: false, reason: 'broker_not_configured' };
+  try {
+    const out = await credentialsService().ensure(account(req));
+    if (out.created) auditCredentials(req, 'auto-issued', out.clientId);
+    return { issued: true, created: out.created, clientId: out.clientId, fingerprint256: out.fingerprint256 };
+  } catch (error) {
+    console.warn('[DeviceAccess] MQTT credentials not issued: ' + error.message);
+    return { issued: false, reason: error.message };
+  }
+}
+
 ctrl.pair = handle('pair device', async (req) => {
   const b = body(req);
   const result = await access.pair(account(req), req.currentUser.users_id, Object.assign({}, b, { room_id: null }));
   if (b.room_id) result.room = await callRoomHandler(req, b.room_id, result.mqtt_microservice_id);
+  // First device of the account: issue its MQTTS certificate so the user can connect
+  // directly (kept in MQTT_CERTS; the page fetches it with mqtt-credentials/get).
+  result.mqtt = await autoIssueCredentials(req);
   return result;
 });
 
@@ -93,57 +107,37 @@ ctrl.leave = handle('leave device', async (req) => access.revoke(account(req), b
 ctrl.brokerSync = handle('sync broker ACL', async (req) => access.syncAccount(account(req)));
 
 /**
- * Direct MQTTS for the user account (item 10): an ECDSA P-256 client certificate with
- * CN "acc_<account>" signed by the broker CA, registered in mqtt_device_certs.json
- * and mqtt_client_ids.json; its ACL is the account rule (subscribe pub topics of every
- * device it may view, publish sub topics of every device it may control).
- * The private key is returned once and not kept by the API response afterwards.
- * rotate: true replaces an existing certificate (the old fingerprint stops working at
- * the next connection).
+ * Direct MQTTS for the user account (item 10, docs/DeviceAccess.md): an ECDSA P-256
+ * client certificate with CN "acc_<account>" signed by the broker CA, registered in
+ * mqtt_device_certs.json / mqtt_client_ids.json; its ACL is the account rule.
+ * The files stay in MQTT_CERTS, so the account can fetch them again after a new
+ * login (mqtt-credentials/get). rotate: true replaces the certificate (the old
+ * fingerprint stops working at the next connection).
  */
+function credentialsService() {
+  const svc = accountCredentials.fromEnv({
+    pki: mqttPki, brokerFiles, syncAccount: access.syncAccount, clientIdOf: access.policy.accountClientId,
+  });
+  if (!svc) throw new AccessError(503, 'broker_not_configured', 'MQTT_CERTS chưa được cấu hình trên máy chủ.');
+  return svc;
+}
+
+function auditCredentials(req, action, clientId) {
+  console.info('[DeviceAccess] ' + action + ' MQTT credentials of ' + clientId + ' from ' + (req.ip || '?'));
+}
+
 ctrl.mqttCredentials = handle('issue MQTT credentials', async (req) => {
-  const acct = account(req);
-  const clientId = access.policy.accountClientId(acct);
-  const certDir = process.env.MQTT_CERTS;
-  if (!certDir) throw new AccessError(503, 'broker_not_configured', 'MQTT_CERTS chưa được cấu hình trên máy chủ.');
-  const certDirectory = path.resolve(certDir);
-  const brokerDir = path.dirname(certDirectory);
-  const paths = getCertificatePaths(certDirectory, clientId);
-  const exists = [paths.certificate, paths.privateKey, paths.deviceKey].some(fs.existsSync);
-  if (exists && body(req).rotate !== true) {
-    throw new AccessError(409, 'already_issued', 'Tài khoản đã có chứng chỉ MQTT. Gửi rotate: true để cấp lại.');
-  }
-  const backup = {};
-  if (exists) {
-    for (const key of ['certificate', 'privateKey', 'deviceKey']) {
-      if (fs.existsSync(paths[key])) { backup[key] = fs.readFileSync(paths[key]); fs.rmSync(paths[key]); }
-    }
-  }
-  const created = [];
-  try {
-    const issued = issueClientCertificate(certDirectory, clientId, created);
-    brokerFiles.updateBrokerFiles(brokerDir, ['deviceCerts', 'clientIds'], (s) => {
-      brokerFiles.upsertEntry(s.deviceCerts.devices, 'clientId', clientId, { clientId, fingerprint256: issued.fingerprint256 });
-      brokerFiles.upsertEntry(s.clientIds.clients, 'clientId', clientId, { clientId, username: clientId, label: 'Tài khoản ' + acct });
-    });
-    const broker = await access.syncAccount(acct);
-    return {
-      clientId,
-      fingerprint256: issued.fingerprint256,
-      caCertificate: issued.files.caCertificate.content,
-      certificate: issued.files.certificate.content,
-      privateKey: issued.files.privateKey.content,
-      broker,
-      note: 'Kết nối mqtts tới broker với clientId này và chứng chỉ trên. Lưu khóa riêng ngay: API không trả lại khóa này lần nữa.',
-    };
-  } catch (error) {
-    created.forEach((f) => fs.rmSync(f, { force: true }));
-    Object.keys(backup).forEach((key) => fs.writeFileSync(paths[key], backup[key], { mode: 0o600 }));
-    throw error;
-  } finally {
-    fs.rmSync(paths.csr, { force: true });
-    fs.rmSync(paths.ext, { force: true });
-  }
+  const out = await credentialsService().ensure(account(req), { rotate: body(req).rotate === true });
+  auditCredentials(req, out.created ? 'issued' : 'returned', out.clientId);
+  return out;
+});
+
+// After login: {issued:false} or the certificate; the private key only with include_key.
+ctrl.getMqttCredentials = handle('read MQTT credentials', async (req) => {
+  const includeKey = body(req).include_key === true;
+  const out = credentialsService().describe(account(req), { includeKey });
+  if (includeKey && out.issued) auditCredentials(req, 'downloaded', out.clientId);
+  return out;
 });
 
 module.exports = ctrl;

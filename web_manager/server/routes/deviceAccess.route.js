@@ -16,5 +16,6 @@ router.post('/leave', isAuthenMutile, ctrl.leave);
 router.post('/transfer', isAuthenMutile, ctrl.transfer);
 router.post('/broker-sync', isAuthenMutile, ctrl.brokerSync);
 router.post('/mqtt-credentials', isAuthenMutile, ctrl.mqttCredentials);
+router.post('/mqtt-credentials/get', isAuthenMutile, ctrl.getMqttCredentials);
 
 module.exports = router;
