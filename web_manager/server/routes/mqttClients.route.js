@@ -15,10 +15,13 @@ router.post('/register', api.register);
 router.post('/handover/claim', api.claimHandover);
 router.post('/handover/confirm', api.confirmHandover);
 router.post('/reconcile', api.reconcile);
+router.get('/certificates', api.certificates);
 router.get('/:clientId', api.status);
 router.put('/:clientId/acl', api.updateAcl);
 router.post('/:clientId/renew', api.renew);
 router.post('/:clientId/rotate', api.rotate);
 router.post('/:clientId/revoke', api.revoke);
+router.post('/:clientId/renewal-request', api.requestRenewal);
+router.post('/:clientId/recovery-ticket', api.recoveryTicket);
 
 module.exports = router;

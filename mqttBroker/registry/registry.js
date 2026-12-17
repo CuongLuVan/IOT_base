@@ -27,7 +27,9 @@ const CLIENT_ID = /^[A-Za-z0-9_.-]{1,64}$/;
 const FINGERPRINT = /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/;
 const PROVISIONING_SOURCE = 'provisioning';
 const MAX_TOPICS = 64;
-const MAX_GRACE_SECONDS = 7 * 24 * 3600;
+// Rotation grace period: renewal policy graceDays (renewalPolicy.js) is at most 30.
+const MAX_GRACE_SECONDS = 30 * 24 * 3600;
+const KINDS = ['device', 'service', 'account'];
 
 const nullSessions = { list: () => [], disconnect: () => 0 };
 
@@ -96,6 +98,8 @@ function createRegistry({ brokerDir, sessions = nullSessions, files = brokerFile
       previousValidUntil: cert ? cert.previousValidUntil || null : null,
       source: cert ? cert.source || null : null,
       generation: cert ? cert.generation || null : null,
+      kind: cert ? cert.kind || null : null,
+      notAfter: cert ? cert.notAfter || null : null,
       label: client ? client.label || null : null,
       acl,
       revokedFingerprints: revoked,
@@ -105,9 +109,13 @@ function createRegistry({ brokerDir, sessions = nullSessions, files = brokerFile
 
   /**
    * input: { clientId, fingerprint256, acl?, label?, username?, password?, messageAuthKey?,
-   *          source?, generation?, replaceFingerprint256?, graceSeconds?, force? }
+   *          source?, generation?, replaceFingerprint256?, graceSeconds?, force?,
+   *          kind?, notAfter?, legacyPreviousFingerprint256? }
    * A different registered fingerprint is replaced only when replaceFingerprint256
    * names it (optimistic concurrency) or force is set (reconciliation).
+   * legacyPreviousFingerprint256: an entry written before fingerprints were
+   * mandatory (subjectCN only) gets this fingerprint as its grace-period
+   * predecessor, so a legacy device keeps working until it switches.
    */
   function registerClient(input) {
     const clientId = input.clientId;
@@ -117,6 +125,10 @@ function createRegistry({ brokerDir, sessions = nullSessions, files = brokerFile
     const source = typeof input.source === 'string' && input.source ? input.source.slice(0, 64) : PROVISIONING_SOURCE;
     const grace = input.graceSeconds == null ? 0 : Number(input.graceSeconds);
     if (!Number.isInteger(grace) || grace < 0 || grace > MAX_GRACE_SECONDS) throw bad('graceSeconds must be 0-' + MAX_GRACE_SECONDS + '.');
+    if (input.kind != null && !KINDS.includes(input.kind)) throw bad('kind must be one of ' + KINDS.join(', ') + '.');
+    const notAfter = input.notAfter == null ? null : new Date(input.notAfter);
+    if (notAfter && !Number.isFinite(notAfter.getTime())) throw bad('notAfter must be an ISO date.');
+    const legacyPrevious = input.legacyPreviousFingerprint256 ? normFingerprint(input.legacyPreviousFingerprint256, 'legacyPreviousFingerprint256') : null;
     for (const f of ['label', 'username', 'password', 'messageAuthKey']) {
       if (input[f] != null && (typeof input[f] !== 'string' || input[f].length > 128)) throw bad(f + ' must be a string of at most 128 characters.');
     }
@@ -129,6 +141,10 @@ function createRegistry({ brokerDir, sessions = nullSessions, files = brokerFile
       if (revokedSet(s.revoked).has(fingerprint256)) throw new ServiceError(409, 'certificate_revoked', 'This certificate was revoked and cannot be registered again.');
       const existing = s.deviceCerts.devices.find((d) => d && d.clientId === clientId);
       const entry = { clientId, fingerprint256, source, generation: input.generation == null ? null : input.generation, updatedAt: new Date(now()).toISOString() };
+      const kind = input.kind || (existing && existing.kind) || null;
+      if (kind) entry.kind = kind;
+      if (notAfter) entry.notAfter = notAfter.toISOString();
+      else if (existing && existing.fingerprint256 && existing.fingerprint256.toUpperCase() === fingerprint256 && existing.notAfter) entry.notAfter = existing.notAfter;
       if (existing && existing.fingerprint256 && existing.fingerprint256.toUpperCase() !== fingerprint256) {
         const expected = input.replaceFingerprint256 ? normFingerprint(input.replaceFingerprint256, 'replaceFingerprint256') : null;
         if (!input.force && expected !== existing.fingerprint256.toUpperCase()) {
@@ -143,6 +159,10 @@ function createRegistry({ brokerDir, sessions = nullSessions, files = brokerFile
         // Same certificate registered again (retry): keep the running grace period.
         entry.previousFingerprint256 = existing.previousFingerprint256;
         entry.previousValidUntil = existing.previousValidUntil;
+      } else if (existing && !existing.fingerprint256 && legacyPrevious && legacyPrevious !== fingerprint256 && grace > 0) {
+        replaced = legacyPrevious;
+        entry.previousFingerprint256 = legacyPrevious;
+        entry.previousValidUntil = new Date(now() + grace * 1000).toISOString();
       }
       brokerFiles.removeEntries(s.deviceCerts.devices, 'clientId', clientId);
       s.deviceCerts.devices.push(entry);
@@ -268,7 +288,61 @@ function createRegistry({ brokerDir, sessions = nullSessions, files = brokerFile
     const s = read(['deviceCerts']);
     return s.deviceCerts.devices
       .filter((d) => d && d.clientId && (!source || d.source === source))
-      .map((d) => ({ clientId: d.clientId, fingerprint256: d.fingerprint256 || null, source: d.source || null, generation: d.generation || null }));
+      .map((d) => ({
+        clientId: d.clientId, fingerprint256: d.fingerprint256 || null, source: d.source || null, generation: d.generation || null,
+        kind: d.kind || null, notAfter: d.notAfter || null, previousFingerprint256: d.previousFingerprint256 || null, previousValidUntil: d.previousValidUntil || null,
+      }));
+  }
+
+  /** certPolicy verdict for a peer of clientId, from the files on disk. */
+  function evaluateClient(clientId, peer) {
+    const s = read(['deviceCerts', 'revoked']);
+    const entry = s.deviceCerts.devices.find((d) => d && d.clientId === clientId) || null;
+    return Object.assign(evaluatePeer({ entry, revoked: revokedSet(s.revoked), peer, now: now() }), { entry });
+  }
+
+  /**
+   * The client connected with its CURRENT certificate: the predecessor kept for
+   * the grace period is no longer needed and is dropped now (sessions still
+   * using it are closed by the sweep). Returns the retired fingerprint or null.
+   */
+  function retirePrevious(clientId, currentFingerprint256) {
+    const current = normFingerprint(currentFingerprint256);
+    let retired = null;
+    const s = read(['deviceCerts']);
+    const entry = s.deviceCerts.devices.find((d) => d && d.clientId === clientId);
+    if (!entry || !entry.previousFingerprint256 || String(entry.fingerprint256 || '').toUpperCase() !== current) return null;
+    files.updateBrokerFiles(brokerDir, ['deviceCerts'], (w) => {
+      const e = w.deviceCerts.devices.find((d) => d && d.clientId === clientId);
+      if (!e || !e.previousFingerprint256 || String(e.fingerprint256 || '').toUpperCase() !== current) return;
+      retired = String(e.previousFingerprint256).toUpperCase();
+      delete e.previousFingerprint256;
+      delete e.previousValidUntil;
+      e.updatedAt = new Date(now()).toISOString();
+    });
+    if (retired) {
+      sweepSessions();
+      log.info && log.info('[registry] ' + clientId + ' switched to ' + current + '; retired ' + retired);
+    }
+    return retired;
+  }
+
+  /** Removes grace-period predecessors whose time is over; returns [{clientId, retiredFingerprint256}]. */
+  function expireGracePeriods() {
+    const s = read(['deviceCerts']);
+    const t = now();
+    const due = s.deviceCerts.devices.filter((d) => d && d.previousFingerprint256 && !(Date.parse(d.previousValidUntil || '') > t));
+    if (!due.length) return [];
+    const out = [];
+    files.updateBrokerFiles(brokerDir, ['deviceCerts'], (w) => {
+      for (const e of w.deviceCerts.devices) {
+        if (!e || !e.previousFingerprint256 || Date.parse(e.previousValidUntil || '') > t) continue;
+        out.push({ clientId: e.clientId, retiredFingerprint256: String(e.previousFingerprint256).toUpperCase() });
+        delete e.previousFingerprint256;
+        delete e.previousValidUntil;
+      }
+    });
+    return out;
   }
 
   /** Closes every live session whose certificate certPolicy no longer accepts. */
@@ -291,7 +365,7 @@ function createRegistry({ brokerDir, sessions = nullSessions, files = brokerFile
     return { checked: live.length, disconnected };
   }
 
-  return { registerClient, updateAcl, revokeClient, getClient, listClients, sweepSessions };
+  return { registerClient, updateAcl, revokeClient, getClient, listClients, sweepSessions, evaluateClient, retirePrevious, expireGracePeriods };
 }
 
-module.exports = { createRegistry, ServiceError, PROVISIONING_SOURCE, validTopicFilter };
+module.exports = { createRegistry, ServiceError, PROVISIONING_SOURCE, validTopicFilter, MAX_GRACE_SECONDS };

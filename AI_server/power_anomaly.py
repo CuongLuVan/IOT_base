@@ -1,6 +1,7 @@
 import json
 import os
 import sys
+import time
 
 import numpy as np
 import pandas as pd
@@ -9,6 +10,7 @@ from sklearn.ensemble import IsolationForest
 from paho.mqtt import client as mqtt
 
 from mqtt_security import CREDENTIAL_REJECTED, protect_payload, tls_context
+from mqtt_cert_renewer import paho_reconnect, renewer_from_env
 
 try:
     from dotenv import load_dotenv  # optional: python-dotenv
@@ -137,4 +139,18 @@ client.on_message=on_message
 
 client.connect(BROKER,PORT)
 
-client.loop_forever()
+# MQTT_RENEWAL_URL: renews this service's certificate (CLIENT_CERT / CLIENT_KEY in its
+# own folder) before it expires and reconnects with it (mqtt_cert_renewer.py).
+renewer = renewer_from_env(CLIENT_ID, CA_CERT, CLIENT_CERT, CLIENT_KEY,
+                           paho_reconnect(client, lambda: tls_context(CA_CERT, CLIENT_CERT, CLIENT_KEY)))
+if renewer:
+    client.loop_start()
+    renewer.start()
+    try:
+        while True:
+            time.sleep(3600)
+    except KeyboardInterrupt:
+        renewer.stop()
+        client.loop_stop()
+else:
+    client.loop_forever()

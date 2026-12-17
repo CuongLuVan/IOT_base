@@ -1,6 +1,6 @@
 const mqtt = require('mqtt');
 const { EventEmitter } = require('events');
-const { tlsOptions, protectPayload, isCredentialRejection } = require('./mqttSecurity.js');
+const { tlsOptions, credentialPath, protectPayload, isCredentialRejection } = require('./mqttSecurity.js');
 
 /**
  * MqttService
@@ -47,6 +47,8 @@ class MqttService extends EventEmitter {
       connected: !!(this.client && this.client.connected),
       state: this.connectionStatus,
       lastError: this.lastError,
+      // Own MQTT certificate: notAfter, renewal state, last error (startCertRenewal).
+      certificate: this.certificate || null,
       subscriptions: [...this.subscriptions],
       options: this.options
         ? {
@@ -270,5 +272,34 @@ class MqttService extends EventEmitter {
     return true;
   }
 }
+
+/**
+ * MQTT_RENEWAL_URL: renews web_manager's own MQTT certificate (MQTT_CREDENTIALS_DIR /
+ * MQTT_TLS_CERT / MQTT_TLS_KEY, packages/mqtt-cert-renewer) before it expires and
+ * moves the live connection onto it. connect() reads the files again, so a later
+ * manual connect also uses the renewed pair.
+ */
+MqttService.prototype.startCertRenewal = function startCertRenewal() {
+  if (this.renewer) return this.renewer;
+  const files = { ca: credentialPath('ca'), cert: credentialPath('cert'), key: credentialPath('key') };
+  if (!files.ca || !files.cert || !files.key) return null;
+  let pkg;
+  try { pkg = require('iot-mqtt-cert-renewer'); } catch (e) {
+    if (e.code !== 'MODULE_NOT_FOUND') throw e;
+    pkg = require(require('path').join(__dirname, '..', '..', '..', '..', 'packages', 'mqtt-cert-renewer'));
+  }
+  const reconnect = pkg.mqttJsReconnect(() => this.client, { log: console });
+  this.renewer = pkg.renewerFromEnv({
+    clientId: process.env.MQTT_CLIENT_ID || 'web_manager',
+    files,
+    onRenewed: async (creds) => {
+      this._logEvent('CERT_RENEWED', { notAfter: creds.notAfter, fingerprint256: creds.fingerprint256 });
+      if (this.client) await reconnect(creds);
+    },
+    onStatus: (s) => { this.certificate = s; },
+  });
+  if (this.renewer) this.renewer.start();
+  return this.renewer;
+};
 
 module.exports = new MqttService();

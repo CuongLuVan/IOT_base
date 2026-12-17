@@ -5,6 +5,7 @@
 #include "DebugInfo.h"
 #include "HttpServer.h"
 #include "Memory.h"
+#include "NetworkMqtt.h"
 #include "PemCheck.h"
 #include "define_All.h"
 
@@ -152,6 +153,8 @@ void handleSetup()
         sendError(500, "configuration_storage_failed");
         return;
     }
+    // A renewal staged for the previous certificate must not overwrite the new one.
+    discardCertificateRenewal();
     memory->writeByte(EEPROM_ADDR_WIFI_MODE, static_cast<uint8_t>(WifiMode::ApPortal));
     DEVICE_LOG_INFO("[Setup] MQTT configuration stored; restarting into the Wi-Fi page");
     http_server::sendJson(HTTP_STATUS_OK, "{\"success\":true,\"saved\":true,\"restart\":true}");

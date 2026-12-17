@@ -196,7 +196,63 @@ function checkEspLimits(material) {
   return problems;
 }
 
+// ---- renewal proof of possession (compact, ESP-friendly) ----------------------
+/**
+ * ESP firmware cannot build a PKCS#10 CSR cheaply, so a key rotation over the
+ * renewal gateway carries instead:
+ *   publicKey  base64 of the 65-byte uncompressed P-256 point (04 || X || Y)
+ *   pop        base64 DER ECDSA-SHA256 signature, by the NEW key, over
+ *              "iot-cert-renew-v1|<clientId>|<requestId>|<hex sha256(publicKey)>"
+ * The request itself arrives over mTLS with the CURRENT certificate, so the
+ * caller proves both keys. Same-key renewal sends neither field.
+ * Byte-identical message on the devices: DeviceIOT/CertRenewal.cpp.
+ */
+const RENEWAL_POP_CONTEXT = 'iot-cert-renew-v1';
+const RENEWAL_REQUEST_ID = /^[A-Za-z0-9_-]{8,64}$/;
+
+function rawPublicKey(key) {
+  const object = key instanceof crypto.KeyObject ? key : crypto.createPublicKey(key);
+  const publicKey = object.type === 'private' ? crypto.createPublicKey(object) : object;
+  assertP256(publicKey);
+  const jwk = publicKey.export({ format: 'jwk' });
+  const pad = (b) => Buffer.concat([Buffer.alloc(32 - b.length), b]);
+  return Buffer.concat([Buffer.from([4]), pad(Buffer.from(jwk.x, 'base64url')), pad(Buffer.from(jwk.y, 'base64url'))]);
+}
+
+function publicKeyFromRaw(raw) {
+  const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw || ''), 'base64');
+  if (buf.length !== 65 || buf[0] !== 4) throw new Error('publicKey must be a 65-byte uncompressed P-256 point.');
+  // createPublicKey rejects points that are not on the curve.
+  return crypto.createPublicKey({ key: { kty: 'EC', crv: 'P-256', x: buf.subarray(1, 33).toString('base64url'), y: buf.subarray(33).toString('base64url') }, format: 'jwk' });
+}
+
+function renewalPopMessage(clientId, requestId, raw) {
+  return Buffer.from(RENEWAL_POP_CONTEXT + '|' + clientId + '|' + requestId + '|' + crypto.createHash('sha256').update(raw).digest('hex'), 'utf8');
+}
+
+function signRenewalPop(privateKey, clientId, requestId) {
+  const key = toPrivateKeyObject(privateKey);
+  const raw = rawPublicKey(key);
+  const pop = crypto.sign('sha256', renewalPopMessage(clientId, requestId, raw), { key, dsaEncoding: 'der' });
+  return { publicKey: raw.toString('base64'), pop: pop.toString('base64') };
+}
+
+/** Returns the new public KeyObject, or throws when the proof does not verify. */
+function verifyRenewalPop({ clientId, requestId, publicKey, pop }) {
+  assertClientId(clientId);
+  if (typeof requestId !== 'string' || !RENEWAL_REQUEST_ID.test(requestId)) throw new Error('requestId must be 8-64 letters, digits, _ or -.');
+  const raw = Buffer.from(String(publicKey || ''), 'base64');
+  const key = publicKeyFromRaw(raw);
+  const signature = Buffer.from(String(pop || ''), 'base64');
+  if (!signature.length || signature.length > 80) throw new Error('pop must be a DER ECDSA signature.');
+  if (!crypto.verify('sha256', renewalPopMessage(clientId, requestId, raw), { key, dsaEncoding: 'der' }, signature)) {
+    throw new Error('Proof of possession of the new key does not verify.');
+  }
+  return key;
+}
+
 module.exports = {
+  RENEWAL_POP_CONTEXT, RENEWAL_REQUEST_ID, rawPublicKey, publicKeyFromRaw, renewalPopMessage, signRenewalPop, verifyRenewalPop,
   MTLS_LIMITS, CLIENT_ID_PATTERN,
   cleanPem, splitPemCertificates, toPem, pemToDer,
   generateKeyPair, privateKeyPem, toEspDeviceKey, createCsr, readCsr, assertClientId,

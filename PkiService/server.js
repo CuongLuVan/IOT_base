@@ -10,13 +10,16 @@
  *   PKI_PORT           HTTPS port (default 8443)
  *   PKI_TLS_CA         service-identity CA: verifies callers' client certificates
  *   PKI_TLS_CERT / PKI_TLS_KEY   this server's TLS identity
- *   PKI_POLICY         JSON file {"<caller CN>": ["pki:sign", "pki:revoke", "pki:read"]}
+ *   PKI_POLICY         JSON file {"<caller CN>": ["pki:sign", "pki:renew", "pki:revoke", "pki:read"]}
+ *   PKI_PROFILES       optional: validity per profile, JSON file or inline JSON (src/profiles.js)
+ *   PKI_MAX_RECOVERY_DAYS  optional: renewal of an expired certificate through a recovery ticket (default 180)
  */
 const fs = require('fs');
 const path = require('path');
 const { mesh } = require('./src/shared.js');
 const { createPki } = require('./src/pki.js');
 const { createPkiRouter } = require('./src/api.js');
+const { profilesFromEnv, maxRecoveryDaysFromEnv } = require('./src/profiles.js');
 
 function required(name) {
   const value = process.env[name];
@@ -30,6 +33,8 @@ function main() {
     caKeyFile: required('PKI_CA_KEY'),
     caChainFile: process.env.PKI_CA_CHAIN || null,
     dataDir: path.resolve(process.env.PKI_DATA_DIR || path.join(__dirname, 'data')),
+    profiles: profilesFromEnv(process.env),
+    maxRecoveryDays: maxRecoveryDaysFromEnv(process.env),
   });
   const policy = JSON.parse(fs.readFileSync(required('PKI_POLICY'), 'utf8'));
   const router = createPkiRouter(pki, policy, console);

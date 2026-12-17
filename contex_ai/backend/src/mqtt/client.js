@@ -1,6 +1,15 @@
 'use strict';
 const fs = require('fs');
+const path = require('path');
 const config = require('../config');
+
+// packages/mqtt-cert-renewer: standalone install or the monorepo copy.
+function renewerPackage() {
+  try { return require('iot-mqtt-cert-renewer'); } catch (e) {
+    if (e.code !== 'MODULE_NOT_FOUND') throw e;
+    return require(path.join(__dirname, '..', '..', '..', '..', 'packages', 'mqtt-cert-renewer'));
+  }
+}
 const { sign } = require('../lib/canonical');
 
 // MQTT bridge. mTLS (ECDSA P-256 cert for clientId "climate_backend"), credentials from env.
@@ -10,6 +19,24 @@ function createMqtt(ctx) {
   const c = config.mqtt;
   let client = null;
   let fatal = false;
+  let renewer = null;
+
+  // MQTT_RENEWAL_URL: renews this backend's certificate (MQTT_CLIENT_CERT / _KEY,
+  // re-encrypted with MQTT_CLIENT_KEY_PASSPHRASE) before it expires, then reconnects.
+  function startRenewal(opts) {
+    if (renewer || !c.certPath || !c.keyPath || !c.caPath) return;
+    const pkg = renewerPackage();
+    const reconnect = pkg.mqttJsReconnect(() => client, { optionsObjects: [opts], log: console });
+    renewer = pkg.renewerFromEnv({
+      clientId: c.clientId,
+      files: { ca: c.caPath, cert: c.certPath, key: c.keyPath },
+      passphrase: c.keyPassphrase || null,
+      onRenewed: async (creds) => { fatal = false; await reconnect(creds); },
+      onStatus: (s) => ctx.bus.emit('mqtt_certificate', s),
+      log: { info: (m) => ctx.log.info(m), warn: (m) => ctx.log.warn ? ctx.log.warn(m) : ctx.log.info(m), error: (m) => ctx.log.error(m) },
+    });
+    if (renewer) renewer.start();
+  }
 
   function start() {
     const opts = {
@@ -20,6 +47,7 @@ function createMqtt(ctx) {
       passphrase: c.keyPassphrase || undefined,
     };
     client = mqtt.connect(c.url, opts);
+    startRenewal(opts);
     client.on('connect', () => {
       ctx.log.info('mqtt connected');
       const topics = [...c.telemetryTopics, c.acStatusTopic].filter(Boolean);
@@ -48,6 +76,10 @@ function createMqtt(ctx) {
       client.publish(topic, JSON.stringify(body), { qos: 1, retain: false }, (err) => (err ? reject(err) : resolve()));
     });
   }
-  return { start, publish, connected: () => Boolean(client && client.connected), isFatal: () => fatal, stop: () => client && client.end(true) };
+  return {
+    start, publish, connected: () => Boolean(client && client.connected), isFatal: () => fatal,
+    certificate: () => (renewer ? renewer.status() : null),
+    stop: () => { if (renewer) renewer.stop(); if (client) client.end(true); },
+  };
 }
 module.exports = { createMqtt };

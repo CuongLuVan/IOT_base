@@ -6,6 +6,7 @@ const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const { mesh, credentials } = require('./shared.js');
 const { verifyCaChain } = require('./caChain.js');
+const { BUILT_IN } = require('./profiles.js');
 
 const { ServiceError, badRequest, notFound, createIdempotencyStore } = mesh;
 
@@ -17,16 +18,21 @@ const { ServiceError, badRequest, notFound, createIdempotencyStore } = mesh;
  * CN=<clientId>. Requested extensions are ignored; the certificate always gets
  * the fixed client-auth profile below.
  *
- * Profiles (validity in days: default / maximum):
- *   device  3650 / 3650  ESP firmware, cannot renew itself; EEPROM size limits enforced
+ * Profiles (validity in days: default / maximum), configurable (profiles.js):
+ *   device  3650 / 3650  ESP firmware; EEPROM size limits enforced
  *   service   90 /  397  backend instances (renew with the same key, rotate with a new one)
  *   account  365 /  397  user accounts (browser / app MQTTS access)
+ *
+ * renew(): new certificate for a client that already holds one, requested by
+ * the broker's renewal gateway on behalf of the client it authenticated by mTLS
+ * (scope pki:renew). The PKI checks again that the presented certificate was
+ * signed by this CA, names the clientId, is not revoked and not expired
+ * (unless the broker vouches for an admin recovery ticket, within
+ * maxRecoveryDays). The new key is given as a CSR (backends), as a raw public
+ * key + proof of possession (ESP), or omitted (same key: the TLS handshake
+ * already proved it).
  */
-const PROFILES = {
-  device: { defaultDays: 3650, maxDays: 3650, espLimits: true },
-  service: { defaultDays: 90, maxDays: 397, espLimits: false },
-  account: { defaultDays: 365, maxDays: 397, espLimits: false },
-};
+const PROFILES = BUILT_IN;
 const RESERVED_NAMES = ['ca', 'server', 'pki', 'broker'];
 const EXTENSIONS = [
   'basicConstraints=critical,CA:FALSE',
@@ -41,7 +47,7 @@ function defaultOpenssl(args) {
   return execFileSync('openssl', args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: 15000, maxBuffer: 1024 * 1024 });
 }
 
-function createPki({ caCertFile, caKeyFile, caChainFile = null, dataDir, openssl = defaultOpenssl, now = Date.now, log = console }) {
+function createPki({ caCertFile, caKeyFile, caChainFile = null, dataDir, profiles = PROFILES, maxRecoveryDays = 180, openssl = defaultOpenssl, now = Date.now, log = console }) {
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const caCertPem = credentials.cleanPem(fs.readFileSync(caCertFile, 'utf8'), 'CERTIFICATE');
   const chainPem = caChainFile ? fs.readFileSync(caChainFile, 'utf8') : caCertPem;
@@ -69,17 +75,24 @@ function createPki({ caCertFile, caKeyFile, caChainFile = null, dataDir, openssl
     try { return fn(dir); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   }
 
-  function validateRequest({ clientId, csr, profile, validityDays }) {
+  function validateProfile({ clientId, profile, validityDays }) {
     try { credentials.assertClientId(clientId); } catch (e) { throw badRequest(e.message); }
     if (RESERVED_NAMES.includes(String(clientId).toLowerCase())) throw badRequest('clientId is reserved: ' + clientId);
-    const spec = PROFILES[profile];
-    if (!spec) throw badRequest('profile must be one of ' + Object.keys(PROFILES).join(', ') + '.');
+    const spec = profiles[profile];
+    if (!spec) throw badRequest('profile must be one of ' + Object.keys(profiles).join(', ') + '.');
     const days = validityDays == null ? spec.defaultDays : Number(validityDays);
     if (!Number.isInteger(days) || days < 1 || days > spec.maxDays) throw badRequest('validityDays must be 1-' + spec.maxDays + ' for profile ' + profile + '.');
+    return { spec, days };
+  }
+
+  function cleanCsr(csr) {
     if (typeof csr !== 'string' || csr.length > 4096) throw badRequest('csr must be a PEM CERTIFICATE REQUEST (at most 4 KiB).');
-    let csrPem;
-    try { csrPem = credentials.cleanPem(csr, 'CERTIFICATE REQUEST'); } catch (e) { throw badRequest(e.message); }
-    return { spec, days, csrPem };
+    try { return credentials.cleanPem(csr, 'CERTIFICATE REQUEST'); } catch (e) { throw badRequest(e.message); }
+  }
+
+  function validateRequest({ clientId, csr, profile, validityDays }) {
+    const { spec, days } = validateProfile({ clientId, profile, validityDays });
+    return { spec, days, csrPem: cleanCsr(csr) };
   }
 
   function inspectCsr(dir, csrPem, clientId) {
@@ -99,48 +112,118 @@ function createPki({ caCertFile, caKeyFile, caChainFile = null, dataDir, openssl
     return { csrFile, publicKey };
   }
 
+  /**
+   * Signs csrFile with the CA. forcePublicKey (KeyObject): the certificate gets
+   * this key instead of the CSR's (renewal from a raw public key / same key;
+   * the CSR is then only a carrier for the subject, made with a throwaway key).
+   */
+  function signCertificate(dir, { clientId, csrFile, publicKey, forcePublicKey = null, spec, days, profile, requestedBy, requestId, extra = {} }) {
+    const extFile = path.join(dir, 'client.ext');
+    fs.writeFileSync(extFile, EXTENSIONS, { mode: 0o600 });
+    // The CA key is read in place (never copied to a temporary file).
+    const keyFile = caKeyFile;
+    const caFile = caCertFile;
+    // Positive 127-bit serial (RFC 5280: at most 20 octets, positive).
+    const serialBytes = crypto.randomBytes(16);
+    serialBytes[0] &= 0x7f;
+    const args = [
+      'x509', '-req', '-in', csrFile, '-CA', caFile, '-CAkey', keyFile,
+      '-set_serial', '0x' + serialBytes.toString('hex'), '-days', String(days), '-sha256', '-extfile', extFile,
+    ];
+    if (forcePublicKey) {
+      const pubFile = path.join(dir, 'forced.pub');
+      fs.writeFileSync(pubFile, forcePublicKey.export({ type: 'spki', format: 'pem' }), { mode: 0o600 });
+      args.push('-force_pubkey', pubFile);
+    }
+    const certificate = credentials.cleanPem(openssl(args).toString(), 'CERTIFICATE');
+    const x509 = new crypto.X509Certificate(certificate);
+    if (!x509.verify(caCert.publicKey)) throw new ServiceError(500, 'signing_failed', 'Issued certificate does not verify with the CA.');
+    if (x509.subject !== 'CN=' + clientId) throw new ServiceError(500, 'signing_failed', 'Issued certificate has an unexpected subject.');
+    if (credentials.publicKeyFingerprint(x509.publicKey) !== credentials.publicKeyFingerprint(publicKey)) {
+      throw new ServiceError(500, 'signing_failed', 'Issued certificate does not carry the requested key.');
+    }
+    if (spec.espLimits) {
+      const problems = credentials.checkEspLimits({ certificate, caCertificate: caCheck.espTrustAnchor.pem });
+      if (problems.length) throw new ServiceError(422, 'esp_limits', problems.join(' '), { retryable: false });
+    }
+    const record = Object.assign({
+      serial: x509.serialNumber,
+      clientId,
+      profile,
+      fingerprint256: x509.fingerprint256,
+      publicKeySha256: credentials.publicKeyFingerprint(publicKey),
+      notBefore: new Date(x509.validFrom).toISOString(),
+      notAfter: new Date(x509.validTo).toISOString(),
+      issuedAt: new Date(now()).toISOString(),
+      requestedBy,
+      requestId,
+      status: 'issued',
+    }, extra);
+    registry.certificates.push(record);
+    saveRegistry();
+    log.info && log.info('[pki] issued ' + profile + ' certificate ' + record.serial + ' for ' + clientId + ' to ' + requestedBy + (extra.renewedFrom ? ' (renewal of ' + extra.renewedFrom + ')' : ''));
+    return Object.assign({}, record, { certificate, caChain: chainPem, trustAnchor: caCheck.espTrustAnchor.pem });
+  }
+
   function issue({ clientId, csr, profile, validityDays, requestedBy, requestId }) {
     const { spec, days, csrPem } = validateRequest({ clientId, csr, profile, validityDays });
     return withTempDir((dir) => {
       const { csrFile, publicKey } = inspectCsr(dir, csrPem, clientId);
-      const extFile = path.join(dir, 'client.ext');
-      fs.writeFileSync(extFile, EXTENSIONS, { mode: 0o600 });
-      // The CA key is read in place (never copied to a temporary file).
-      const keyFile = caKeyFile;
-      const caFile = caCertFile;
-      // Positive 127-bit serial (RFC 5280: at most 20 octets, positive).
-      const serialBytes = crypto.randomBytes(16);
-      serialBytes[0] &= 0x7f;
-      const certificate = credentials.cleanPem(openssl([
-        'x509', '-req', '-in', csrFile, '-CA', caFile, '-CAkey', keyFile,
-        '-set_serial', '0x' + serialBytes.toString('hex'), '-days', String(days), '-sha256', '-extfile', extFile,
-      ]).toString(), 'CERTIFICATE');
-      const x509 = new crypto.X509Certificate(certificate);
-      if (!x509.verify(caCert.publicKey)) throw new ServiceError(500, 'signing_failed', 'Issued certificate does not verify with the CA.');
-      if (credentials.publicKeyFingerprint(x509.publicKey) !== credentials.publicKeyFingerprint(publicKey)) {
-        throw new ServiceError(500, 'signing_failed', 'Issued certificate does not carry the CSR key.');
+      return signCertificate(dir, { clientId, csrFile, publicKey, spec, days, profile, requestedBy, requestId });
+    });
+  }
+
+  /** The certificate a client presented to the broker, checked again here. */
+  function checkPresented(clientId, currentCertificate, { recovery }) {
+    let pem;
+    let x509;
+    try {
+      pem = credentials.cleanPem(currentCertificate, 'CERTIFICATE');
+      x509 = new crypto.X509Certificate(pem);
+    } catch (e) {
+      throw badRequest('currentCertificate must be a PEM certificate.');
+    }
+    if (!x509.verify(caCert.publicKey) || !x509.checkIssued(caCert)) throw new ServiceError(403, 'not_our_certificate', 'The presented certificate was not issued by this CA.');
+    if (x509.subject !== 'CN=' + clientId) throw new ServiceError(403, 'subject_mismatch', 'The presented certificate does not name ' + clientId + '.');
+    const known = find(x509.fingerprint256);
+    if (known && known.status === 'revoked') throw new ServiceError(409, 'certificate_revoked', 'The presented certificate was revoked; it cannot be renewed.');
+    if (known && known.clientId !== clientId) throw new ServiceError(403, 'subject_mismatch', 'The presented certificate belongs to another client.');
+    const notAfter = Date.parse(x509.validTo);
+    if (now() > notAfter) {
+      const limit = notAfter + maxRecoveryDays * 86400000;
+      if (!recovery) throw new ServiceError(403, 'certificate_expired', 'The presented certificate has expired; an admin recovery ticket is required.');
+      if (now() > limit) throw new ServiceError(403, 'recovery_window_closed', 'The certificate expired more than ' + maxRecoveryDays + ' days ago; re-provision the client.');
+    }
+    if (now() < Date.parse(x509.validFrom)) throw new ServiceError(403, 'certificate_not_yet_valid', 'The presented certificate is not valid yet.');
+    return { x509, known, legacy: !known };
+  }
+
+  function issueRenewal({ clientId, currentCertificate, csr, publicKey, pop, popRequestId, profile, validityDays, recovery = false, requestedBy, requestId }) {
+    const { spec, days } = validateProfile({ clientId, profile, validityDays });
+    const { x509: current, known } = checkPresented(clientId, currentCertificate, { recovery: Boolean(recovery) });
+    return withTempDir((dir) => {
+      let csrFile;
+      let newKey;
+      let forced = null;
+      if (csr) {
+        ({ csrFile, publicKey: newKey } = inspectCsr(dir, cleanCsr(csr), clientId));
+      } else {
+        if (publicKey) {
+          try { newKey = credentials.verifyRenewalPop({ clientId, requestId: popRequestId, publicKey, pop }); } catch (e) { throw badRequest(e.message); }
+        } else {
+          newKey = current.publicKey;
+        }
+        // Subject carrier: CSR from a throwaway key; the certificate gets newKey.
+        csrFile = path.join(dir, 'carrier.csr');
+        fs.writeFileSync(csrFile, credentials.createCsr(clientId, credentials.generateKeyPair().privateKey), { mode: 0o600 });
+        forced = newKey;
       }
-      if (spec.espLimits) {
-        const problems = credentials.checkEspLimits({ certificate, caCertificate: caCheck.espTrustAnchor.pem });
-        if (problems.length) throw new ServiceError(422, 'esp_limits', problems.join(' '), { retryable: false });
-      }
-      const record = {
-        serial: x509.serialNumber,
-        clientId,
-        profile,
-        fingerprint256: x509.fingerprint256,
-        publicKeySha256: credentials.publicKeyFingerprint(publicKey),
-        notBefore: new Date(x509.validFrom).toISOString(),
-        notAfter: new Date(x509.validTo).toISOString(),
-        issuedAt: new Date(now()).toISOString(),
-        requestedBy,
-        requestId,
-        status: 'issued',
-      };
-      registry.certificates.push(record);
-      saveRegistry();
-      log.info && log.info('[pki] issued ' + profile + ' certificate ' + record.serial + ' for ' + clientId + ' to ' + requestedBy);
-      return Object.assign({}, record, { certificate, caChain: chainPem, trustAnchor: caCheck.espTrustAnchor.pem });
+      const sameKey = credentials.publicKeyFingerprint(newKey) === credentials.publicKeyFingerprint(current.publicKey);
+      const mode = sameKey ? 'renew' : 'rotate';
+      return signCertificate(dir, {
+        clientId, csrFile, publicKey: newKey, forcePublicKey: forced, spec, days, profile, requestedBy, requestId,
+        extra: { renewedFrom: known ? known.serial : current.serialNumber, renewedFromFingerprint256: current.fingerprint256, operation: mode, recovery: Boolean(recovery) },
+      });
     });
   }
 
@@ -149,6 +232,19 @@ function createPki({ caCertFile, caKeyFile, caChainFile = null, dataDir, openssl
     if (!input.requestId) throw badRequest('requestId (Idempotency-Key) is required.');
     const request = { clientId: input.clientId, csr: input.csr, profile: input.profile, validityDays: input.validityDays == null ? null : input.validityDays };
     return idempotency.run(input.requestId + '|' + input.requestedBy, request, async () => issue(input));
+  }
+
+  /** Idempotent by requestId like sign(); the gateway derives it from the client's own request id. */
+  async function renew(input) {
+    if (!input.requestId) throw badRequest('requestId (Idempotency-Key) is required.');
+    // The requested KEY identifies a retry (ECDSA signatures of a re-built CSR / proof differ).
+    let csrKey = null;
+    if (input.csr) { try { csrKey = credentials.csrPublicKeyFingerprint(input.csr); } catch (_) { csrKey = String(input.csr); } }
+    const request = {
+      clientId: input.clientId, currentCertificate: input.currentCertificate, csrKey, publicKey: input.publicKey || null,
+      profile: input.profile, validityDays: input.validityDays == null ? null : input.validityDays, recovery: Boolean(input.recovery),
+    };
+    return idempotency.run(input.requestId + '|' + input.requestedBy, request, async () => issueRenewal(input));
   }
 
   function find(serialOrFingerprint) {
@@ -176,10 +272,10 @@ function createPki({ caCertFile, caKeyFile, caChainFile = null, dataDir, openssl
   }
 
   function caInfo() {
-    return { caChain: chainPem, trustAnchor: caCheck.espTrustAnchor.pem, check: Object.assign({}, caCheck, { espTrustAnchor: undefined }) };
+    return { caChain: chainPem, trustAnchor: caCheck.espTrustAnchor.pem, check: Object.assign({}, caCheck, { espTrustAnchor: undefined }), profiles };
   }
 
-  return { sign, revoke, find, revocations, caInfo };
+  return { sign, renew, revoke, find, revocations, caInfo, profiles };
 }
 
 module.exports = { createPki, PROFILES, RESERVED_NAMES };

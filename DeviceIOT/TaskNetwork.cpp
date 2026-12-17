@@ -357,6 +357,12 @@ void serviceMqtt(uint32_t nowMs)
         }
     }
     mqtt.loop();
+#if ENABLE_CERT_RENEWAL
+    // A running capture needs the task.
+    if (!HighSpeedSampler::GetInstance().isSamplingActive()) {
+        mqtt.serviceCertificate(nowMs);
+    }
+#endif
     const bool connected = mqtt.isConnected();
     if (connected && !mqttWasConnected) {
         statusDirty = haveStatus;  // Publish the current state after every (re)connect.

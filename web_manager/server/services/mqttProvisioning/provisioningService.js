@@ -14,6 +14,13 @@ const { STATUSES, StoreConflict } = require('./store.js');
  *        \__________________ any step fails __________________/--> FAILED (retryable: resumed)
  *   ACTIVE --revoke / superseded by renew|rotate--> REVOKED
  *
+ * Self-renewal: clients also renew through the broker's renewal gateway
+ * (mqttBroker/registry/renewalGateway.js) without web_manager in the path. The
+ * reconciler imports those renewals from the broker journal (importRenewals) as
+ * ACTIVE rows (created_by "self:<clientId>"). A superseded certificate is
+ * revoked at the PKI only once the broker no longer accepts it (the client
+ * connected with the new one, or the grace period ended).
+ *
  * Only ACTIVE is reported as success. Each clientId (service instance, device,
  * user account) has its own certificate and ACL; keys are never shared.
  *
@@ -188,6 +195,8 @@ function createProvisioningService({ store, pki, broker, sealer, hooks = {}, now
       generation: current.generation,
       replaceFingerprint256: current.previous_fingerprint256 || undefined,
       graceSeconds: current.previous_fingerprint256 ? current.grace_seconds || 0 : 0,
+      kind: current.kind,
+      notAfter: current.not_after ? iso(current.not_after) : undefined,
     }, { idempotencyKey: 'prov-broker:' + current.idempotency_key });
     if (!response || response.confirmed !== true || String(response.fingerprint256 || '').toUpperCase() !== current.fingerprint256.toUpperCase()) {
       throw new ProvisioningError(502, 'broker_not_confirmed', 'Broker did not confirm the registration of ' + current.client_id + '.', { retryable: true });
@@ -215,12 +224,92 @@ function createProvisioningService({ store, pki, broker, sealer, hooks = {}, now
     return active;
   }
 
+  /**
+   * Older ACTIVE rows become REVOKED (superseded). Their certificate is revoked
+   * at the PKI now only when no grace period was granted; otherwise the
+   * reconciler does it once the broker has retired it (retiredAtBroker).
+   */
   async function supersedePrevious(active) {
     for (const older of await store.listByClient(active.client_id)) {
       if (older.provisioning_id === active.provisioning_id || older.status !== STATUSES.ACTIVE) continue;
       await store.update(older.provisioning_id, { status: STATUSES.REVOKED, revoke_reason: 'superseded', revoked_at: date(), sealed_secrets: null }, { fromStatuses: [STATUSES.ACTIVE] });
-      await revokeAtPki(Object.assign({}, older, { revoke_reason: 'superseded' }));
+      if (!active.grace_seconds) await revokeAtPki(Object.assign({}, older, { revoke_reason: 'superseded' }));
     }
+  }
+
+  /** The broker no longer accepts this superseded certificate (not current, not in grace). */
+  async function retiredAtBroker(row) {
+    const state = await broker.getClient(row.client_id);
+    const fp = String(row.fingerprint256 || '').toUpperCase();
+    const current = String(state.fingerprint256 || '').toUpperCase();
+    const previous = String(state.previousFingerprint256 || '').toUpperCase();
+    const inGrace = previous === fp && Date.parse(state.previousValidUntil || '') > now();
+    return current !== fp && !inGrace;
+  }
+
+  // ---- self-renewals made through the broker gateway -------------------------
+  let renewalSeq = 0;
+
+  /**
+   * Records renewals made by the clients themselves (broker journal events
+   * "issued" / "recovered") as new ACTIVE rows, so the database, the admin page
+   * and the reconciler agree with the broker. Idempotent: the row key is
+   * self-renew:<clientId>:<fingerprint>.
+   */
+  async function importRenewals(report) {
+    if (typeof broker.listRenewals !== 'function') return;
+    let feed;
+    try {
+      feed = await broker.listRenewals({ since: renewalSeq });
+    } catch (e) {
+      if (e.status === 404 || e.status === 403) return; // broker without the renewal API / scope
+      throw e;
+    }
+    for (const ev of feed.events || []) {
+      if (ev.type !== 'issued' && ev.type !== 'recovered') continue;
+      const active = await store.latestActive(ev.clientId);
+      if (!active || !ev.fingerprint256) continue;
+      const key = 'self-renew:' + ev.clientId + ':' + String(ev.fingerprint256).replace(/:/g, '').slice(0, 64);
+      if (await store.findByIdempotencyKey(key)) continue;
+      if (String(active.fingerprint256 || '').toUpperCase() !== String(ev.previousFingerprint256 || '').toUpperCase()) {
+        report.errors.push({ client_id: ev.clientId, step: 'import_renewal', error: 'renewal from a certificate the database does not know as active (' + ev.previousFingerprint256 + ')' });
+        continue;
+      }
+      const secrets = carriedSecrets(active);
+      const row = await store.insert({
+        idempotency_key: key,
+        client_id: ev.clientId,
+        inflight_client_id: null,
+        kind: active.kind,
+        key_mode: KEY_MODES.csr, // the client kept / generated its key itself
+        operation: ev.operation === 'renew' ? 'renew' : 'rotate',
+        profile: active.profile,
+        status: STATUSES.ACTIVE,
+        generation: (active.generation || 1) + 1,
+        validity_days: null,
+        csr_pem: '',
+        serial: ev.serial || null,
+        fingerprint256: String(ev.fingerprint256).toUpperCase(),
+        not_after: ev.notAfter ? new Date(ev.notAfter) : null,
+        previous_fingerprint256: active.fingerprint256,
+        grace_seconds: ev.graceUntil ? Math.max(0, Math.round((Date.parse(ev.graceUntil) - Date.parse(ev.at)) / 1000)) : 0,
+        acl_json: active.acl_json,
+        acl_synced: 1,
+        label: active.label,
+        metadata_json: active.metadata_json,
+        sealed_secrets: Object.keys(secrets).length ? sealer.seal(secrets, key) : null,
+        mqtt_microservice_id: active.mqtt_microservice_id || null,
+        attempts: 0,
+        retryable: 0,
+        pki_revoked: 0,
+        broker_confirmed_at: ev.at ? new Date(ev.at) : date(),
+        created_by: 'self:' + ev.clientId,
+      });
+      await supersedePrevious(row);
+      try { await runHook(row, 'afterActivate'); } catch (e) { log.warn && log.warn('[provisioning] afterActivate of ' + row.client_id + ': ' + e.message); }
+      report.imported.push({ client_id: ev.clientId, provisioning_id: row.provisioning_id, fingerprint256: row.fingerprint256, operation: row.operation });
+    }
+    renewalSeq = feed.seq || renewalSeq;
   }
 
   async function revokeAtPki(row) {
@@ -621,7 +710,10 @@ function createProvisioningService({ store, pki, broker, sealer, hooks = {}, now
    *  6. wipes server-generated keys whose handover expired
    */
   async function reconcile({ removeOrphans = false, limit = 200 } = {}) {
-    const report = { resumed: [], failed: [], revoked: [], repaired: [], orphans: [], wiped: [], errors: [] };
+    const report = { resumed: [], failed: [], revoked: [], repaired: [], orphans: [], wiped: [], imported: [], errors: [] };
+    // First: renewals the clients made at the broker, so that the repair below
+    // never registers an old certificate over a renewed one.
+    try { await importRenewals(report); } catch (e) { report.errors.push({ step: 'import_renewals', error: e.message }); }
     const nowMs = now();
     const note = (list, row, extra) => list.push(Object.assign({ client_id: row.client_id, provisioning_id: row.provisioning_id }, extra || {}));
 
@@ -664,6 +756,11 @@ function createProvisioningService({ store, pki, broker, sealer, hooks = {}, now
         if (revokedThere) {
           await store.update(row.provisioning_id, { status: STATUSES.REVOKED, revoke_reason: 'revoked_at_broker', revoked_at: date(), sealed_secrets: null }, { fromStatuses: [STATUSES.ACTIVE] });
           note(report.revoked, row, { reason: 'revoked_at_broker' });
+          continue;
+        }
+        if (state.exists && brokerFp !== row.fingerprint256.toUpperCase() && Number(state.generation) > Number(row.generation)) {
+          // Newer certificate at the broker (self-renewal not imported yet): never roll it back.
+          note(report.errors, row, { error: 'broker has a newer generation (' + state.generation + '); waiting for the renewal journal' });
           continue;
         }
         if (!state.exists || brokerFp !== row.fingerprint256.toUpperCase()) {
@@ -710,6 +807,8 @@ function createProvisioningService({ store, pki, broker, sealer, hooks = {}, now
         }
         // Certificates that never became active (final failure) are revoked at the PKI.
         const abandoned = row.status === STATUSES.FAILED && !row.retryable && row.serial;
+        // A superseded certificate only once the broker stopped accepting it.
+        if (row.status === STATUSES.REVOKED && row.revoke_reason === 'superseded' && row.serial && !row.pki_revoked && !(await retiredAtBroker(row))) continue;
         if ((row.status === STATUSES.REVOKED || abandoned) && row.serial && !row.pki_revoked) {
           await revokeAtPki(Object.assign({}, row, { revoke_reason: row.revoke_reason || (abandoned ? 'abandoned' : 'revoked') }));
         }
@@ -733,7 +832,50 @@ function createProvisioningService({ store, pki, broker, sealer, hooks = {}, now
     return report;
   }
 
-  return { register, renew, rotate, revoke, updateAcl, status, claimHandover, confirmHandover, describeAccount, reconcile, drive, present };
+  // ---- certificate lifetime (admin page) --------------------------------------
+  /**
+   * Every client certificate known to the broker, with its expiry, renewal
+   * state and last error, merged with the database rows (label, kind, device).
+   */
+  async function certificates() {
+    const overview = typeof broker.listRenewals === 'function' ? await broker.listRenewals({ since: 0 }) : { clients: [] };
+    const actives = await store.listByStatus([STATUSES.ACTIVE], { limit: 100000 });
+    const byId = new Map();
+    for (const row of actives) {
+      const cur = byId.get(row.client_id);
+      if (!cur || row.generation > cur.generation) byId.set(row.client_id, row);
+    }
+    const out = (overview.clients || []).map((c) => {
+      const row = byId.get(c.clientId);
+      byId.delete(c.clientId);
+      return Object.assign({}, c, {
+        label: row ? row.label : null,
+        kind: c.kind || (row ? row.kind : null),
+        generation: row ? row.generation : null,
+        mqtt_microservice_id: row ? row.mqtt_microservice_id || null : null,
+        db_fingerprint256: row ? row.fingerprint256 : null,
+        in_sync: row ? String(row.fingerprint256).toUpperCase() === String(c.fingerprint256 || '').toUpperCase() : null,
+      });
+    });
+    for (const row of byId.values()) {
+      out.push({ clientId: row.client_id, kind: row.kind, label: row.label, notAfter: iso(row.not_after), state: 'missing_at_broker', fingerprint256: row.fingerprint256, generation: row.generation, in_sync: false });
+    }
+    return { clients: out, seq: overview.seq || 0, events: (overview.events || []).slice(-200) };
+  }
+
+  async function requestRenewal(clientId, { actor, rotateKey = null }) {
+    if (typeof broker.requestRenewal !== 'function') throw new ProvisioningError(503, 'broker_not_configured', 'Broker renewal API is not available.');
+    return broker.requestRenewal(clientId, { by: actor, rotateKey });
+  }
+
+  async function recoveryTicket(clientId, { actor, ttlHours = null }) {
+    if (typeof broker.recoveryTicket !== 'function') throw new ProvisioningError(503, 'broker_not_configured', 'Broker renewal API is not available.');
+    const active = await store.latestActive(clientId);
+    if (active && active.revoke_requested_at) throw new ProvisioningError(409, 'revoking', clientId + ' is being revoked.');
+    return broker.recoveryTicket(clientId, { by: actor, ttlHours });
+  }
+
+  return { register, renew, rotate, revoke, updateAcl, status, claimHandover, confirmHandover, describeAccount, reconcile, drive, present, certificates, requestRenewal, recoveryTicket, importRenewals };
 }
 
 module.exports = { createProvisioningService, ProvisioningError, KINDS, KEY_MODES, BROKER_SOURCE, DEFAULTS };

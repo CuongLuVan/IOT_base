@@ -71,6 +71,14 @@ var options = {
 };
 
 var client = mqtt.connect('mqtts://' + mqttHost + ':' + mqttPort, options);
+// Renews this clientId's certificate before it expires and reconnects with it
+// (MQTT_RENEWAL_URL; app/config/certRenewal.js). The files stay in MQTT_CREDENTIALS_DIR.
+var certRenewer = require('./app/config/certRenewal.js').startCertRenewal({
+  clientId: clientId,
+  files: { ca: config.mqtt.caFile, cert: config.mqtt.certFile, key: config.mqtt.keyFile },
+  getClient: function () { return client; },
+  optionsObjects: [options]
+});
 client.on('connect', function () {
   console.log('MQTT connected to ' + mqttHost + ':' + mqttPort + ' as ' + clientId);
   client.subscribe(subscribeTopics, { qos: config.mqtt.qos }, function (err, granted) {
@@ -90,7 +98,8 @@ client.on('error', function (err) {
   // CONNACK 4/5: retrying with the same credentials only counts as more
   // failures for the broker's brute-force protection.
   if (err.code === 4 || err.code === 5 || err.code === 134 || err.code === 135) {
-    console.error('Broker rejected the credentials: check mqtt_device_certs.json for ' + clientId + '. Not retrying.');
+    console.error('Broker rejected the credentials: check mqtt_device_certs.json for ' + clientId + '. Not retrying.' +
+      (certRenewer ? ' Certificate state: ' + JSON.stringify(certRenewer.status()) : ''));
     client.end(true);
   }
 });

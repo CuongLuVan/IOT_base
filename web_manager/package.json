@@ -50,6 +50,7 @@
     "mqtt": "^4.2.8",
     "mongodb": "^6.18.0",
     "db-adapter": "file:../packages/db-adapter",
+    "iot-mqtt-cert-renewer": "file:../packages/mqtt-cert-renewer",
     "multer": "^1.4.2",
     "mysql": "^2.18.1",
     "nodemailer": "^6.8.0",

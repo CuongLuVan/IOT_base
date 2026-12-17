@@ -45,6 +45,11 @@
 // enableTLSCertificate: the broker identifies the device by clientId and
 // client-certificate fingerprint (mqtt_device_certs.json).
 #define ENABLE_MTLS 1
+// Automatic renewal / key rotation of the client certificate through the broker
+// renewal gateway (mqttBroker/registry/renewalGateway.js, BROKER_RENEWAL_PORT),
+// see CertRenewal.cpp. Needs ENABLE_MTLS. ESP8266 NON-OS core: needs a LittleFS
+// partition (staging record); ESP32 / RTOS core: NVS.
+#define ENABLE_CERT_RENEWAL 1
 // Send mqtt_user/mqtt_pwd on CONNECT. Required when mTLS is off; with mTLS
 // only needed when the broker enables enableClientID and matches the username
 // in mqtt_client_ids.json.

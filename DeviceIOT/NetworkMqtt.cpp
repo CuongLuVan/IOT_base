@@ -37,3 +37,13 @@ void NetworkMqtt::loop()
 {
     mqtt::transport::service();
 }
+
+void NetworkMqtt::serviceCertificate(uint32_t nowMs)
+{
+    mqtt::cert_renewal::service(nowMs);
+}
+
+void discardCertificateRenewal()
+{
+    mqtt::cert_renewal::discardStaged();
+}

@@ -64,6 +64,17 @@ class BrokerClient extends EventEmitter {
       reconnectPeriod: 5000,
       connectTimeout: 10000,
     });
+    if (!this.renewer) {
+      const dir = process.env.MQTT_CONTEXT_CREDENTIALS_DIR || path.resolve(__dirname, '..', '..', 'credentials', 'mqtt-context');
+      const file = (envName, name) => process.env[envName] || path.join(dir, name);
+      // Own files, own clientId: never the logger's certificate.
+      this.renewer = require('../config/certRenewal.js').startCertRenewal({
+        prefix: 'MQTT_CONTEXT_',
+        clientId: this.clientId,
+        files: { ca: file('MQTT_CONTEXT_CA', 'ca.crt'), cert: file('MQTT_CONTEXT_CERT', 'client.crt'), key: file('MQTT_CONTEXT_KEY', 'client.key') },
+        getClient: () => this.client,
+      });
+    }
     this.client.on('connect', () => {
       console.log('[Context] MQTT connected to ' + host + ':' + port + ' as ' + this.clientId);
       this._subscribe([...this.topics]);

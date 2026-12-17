@@ -22,6 +22,10 @@ function createBrokerClient(client) {
     revokeClient: (clientId, body) => client.post(id(clientId) + '/revoke', body),
     getClient: (clientId) => client.get(id(clientId)),
     listClients: ({ source } = {}) => client.get('/v1/clients' + (source ? '?source=' + encodeURIComponent(source) : '')),
+    // Certificate renewal (scope broker:renewal)
+    listRenewals: ({ since = 0 } = {}) => client.get('/v1/renewals?since=' + encodeURIComponent(since)),
+    requestRenewal: (clientId, body) => client.post(id(clientId) + '/renewal-request', body),
+    recoveryTicket: (clientId, body) => client.post(id(clientId) + '/recovery-ticket', body),
   };
 }
 

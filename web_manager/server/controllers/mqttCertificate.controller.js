@@ -180,6 +180,24 @@ api.claimHandover = handle('claim key handover', async (req) => deviceResponse(a
 
 api.confirmHandover = handle('confirm key handover', async (req) => provisioning.get().confirmHandover((req.body || {}).token, actorOf(req)));
 
+// Certificate lifetime: expiry, renewal state, errors (admin page MqttCertificateStatus).
+api.certificates = handle('list MQTT certificates', async () => provisioning.get().certificates());
+
+// The client renews at its next check (devices and services renew themselves; the server holds no client key).
+api.requestRenewal = handle('request MQTT certificate renewal', async (req) => {
+  const b = req.body || {};
+  if (b.rotate_key != null && typeof b.rotate_key !== 'boolean') throw badRequest('rotate_key must be true or false.');
+  return provisioning.get().requestRenewal(req.params.clientId, { actor: actorOf(req), rotateKey: b.rotate_key == null ? null : b.rotate_key });
+});
+
+// One renewal of the EXPIRED registered certificate (never a revoked one), within ttl_hours.
+api.recoveryTicket = handle('issue MQTT recovery ticket', async (req) => {
+  const b = req.body || {};
+  const ttl = b.ttl_hours == null ? null : Number(b.ttl_hours);
+  if (ttl != null && (!Number.isInteger(ttl) || ttl < 1 || ttl > 720)) throw badRequest('ttl_hours must be 1-720.');
+  return provisioning.get().recoveryTicket(req.params.clientId, { actor: actorOf(req), ttlHours: ttl });
+});
+
 api.reconcile = handle('reconcile MQTT provisioning', async (req) => provisioning.get().reconcile({ removeOrphans: (req.body || {}).remove_orphans === true }));
 
 module.exports = { saveCertificateMqtt, getCertificateMqtt, api, deviceResponse, getMqttIdentity };

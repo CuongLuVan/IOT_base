@@ -13,6 +13,10 @@
 #error "Without mTLS the broker authenticates with username/password: enable ENABLE_MQTT_USER_AUTH."
 #endif
 
+#if ENABLE_CERT_RENEWAL && !ENABLE_MTLS
+#error "ENABLE_CERT_RENEWAL renews the mTLS client certificate: enable ENABLE_MTLS."
+#endif
+
 #if SUPPORT_RTOS != 0 && SUPPORT_RTOS != 1
 #error "SUPPORT_RTOS must be 0 or 1."
 #endif

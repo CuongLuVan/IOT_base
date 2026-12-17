@@ -17,7 +17,7 @@ const mesh = require(path.join(ROOT, 'packages', 'service-mesh'));
 const { createPki } = require(path.join(ROOT, 'PkiService', 'src', 'pki.js'));
 const { createPkiRouter } = require(path.join(ROOT, 'PkiService', 'src', 'api.js'));
 const { hasOpenssl, makeCa, silent } = require(path.join(ROOT, 'PkiService', 'test', 'helpers.js'));
-const { createRegistry, createRegistryRouter } = require(path.join(ROOT, 'mqttBroker', 'registry'));
+const { createRegistry, createRegistryRouter, createRenewalService } = require(path.join(ROOT, 'mqttBroker', 'registry'));
 const { createProvisioningService } = require('../server/services/mqttProvisioning/provisioningService.js');
 const { createMemoryStore } = require('../server/services/mqttProvisioning/store.js');
 const { createSealer } = require('../server/services/mqttProvisioning/sealing.js');
@@ -51,10 +51,15 @@ function rig({ retries = 0, liveSessions = [] } = {}) {
     disconnect: (id) => (liveSessions.some((s) => s.clientId === id) && !closed.includes(id) ? (closed.push(id), 1) : 0),
   };
   const registry = createRegistry({ brokerDir: dir, sessions, log: silent });
-  const policy = { web_manager: ['pki:sign', 'pki:revoke', 'pki:read', 'broker:register', 'broker:acl', 'broker:revoke', 'broker:read'] };
+  // Broker renewal gateway (devices / services renewing themselves), PKI called in-process.
+  const renewal = createRenewalService({
+    registry, brokerDir: dir, log: silent,
+    pki: { renew: (req, { idempotencyKey }) => pki.renew(Object.assign({}, req, { requestedBy: 'mqtt_broker', requestId: idempotencyKey })) },
+  });
+  const policy = { web_manager: ['pki:sign', 'pki:revoke', 'pki:read', 'broker:register', 'broker:acl', 'broker:revoke', 'broker:read', 'broker:renewal'] };
   const routers = {
     pki: createPkiRouter(pki, policy, silent),
-    broker: createRegistryRouter({ registry, policy, log: silent }),
+    broker: createRegistryRouter({ registry, renewal, policy, log: silent }),
   };
   const faults = {};
   const calls = [];
@@ -85,7 +90,7 @@ function rig({ retries = 0, liveSessions = [] } = {}) {
   });
   const read = (name) => JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
   return {
-    svc, store, pki, registry, dir, read, faults, calls, closed, ca,
+    svc, store, pki, registry, renewal, dir, read, faults, calls, closed, ca,
     advance: (ms) => { clock += ms; },
 
   };
@@ -234,7 +239,7 @@ test('handover expires: the reconciler wipes the key', { skip }, async () => {
   assert.equal((await r.svc.register({ clientId: 'dev_exp', kind: 'device', keyMode: 'server_generated', actor: ACTOR })).secrets, undefined);
 });
 
-test('renew (same key) and rotate (new key): grace period, old row superseded and revoked at the PKI', { skip }, async () => {
+test('renew (same key) and rotate (new key): grace period, old row superseded, PKI revoke after the switch', { skip }, async () => {
   const r = rig();
   const { key, csr } = service('svc-renew');
   const first = await r.svc.register({ clientId: 'svc-renew', kind: 'service', keyMode: 'csr', csr, acl, idempotencyKey: 'enrol-renew', actor: ACTOR });
@@ -251,6 +256,13 @@ test('renew (same key) and rotate (new key): grace period, old row superseded an
   const old = r.store.rows.find((x) => x.serial === first.serial);
   assert.equal(old.status, 'REVOKED');
   assert.equal(old.revoke_reason, 'superseded');
+  // still accepted by the broker during the grace period: not revoked at the PKI yet
+  assert.equal(r.pki.find(first.serial).status, 'issued');
+  await r.svc.reconcile();
+  assert.equal(r.pki.find(first.serial).status, 'issued');
+  // the client connects with the renewed certificate: the broker retires the old one
+  r.registry.retirePrevious('svc-renew', renewed.fingerprint256);
+  await r.svc.reconcile();
   assert.equal(r.pki.find(first.serial).status, 'revoked');
   // the renewal request retried: same answer, no third certificate
   assert.equal((await r.svc.renew('svc-renew', { csr: credentials.createCsr('svc-renew', key), idempotencyKey: 'renew-0001', actor: ACTOR })).serial, renewed.serial);
@@ -407,4 +419,51 @@ test('user account credentials: issued via provisioning, key kept sealed for re-
   assert.notEqual(rotated.fingerprint256, first.fingerprint256);
   assert.deepEqual(r.closed, ['acc_customer_7']);
   assert.deepEqual(synced, ['customer_7', 'customer_7', 'customer_7']);
+});
+
+test('self-renewal at the broker gateway: imported as ACTIVE, never rolled back, old cert revoked at the PKI after the switch', { skip }, async () => {
+  const r = rig();
+  const { key, csr } = service('svc-self');
+  const first = await r.svc.register({ clientId: 'svc-self', kind: 'service', keyMode: 'csr', csr, acl, idempotencyKey: 'enrol-self', actor: ACTOR });
+  const x = new crypto.X509Certificate(first.certificate);
+  const peer = { clientId: 'svc-self', certificatePem: first.certificate, fingerprint256: x.fingerprint256.toUpperCase(), notAfter: new Date(x.validTo).toISOString() };
+  const next = credentials.generateKeyPair().privateKey;
+  const out = await r.renewal.renew(peer, { requestId: 'self-0000001', csr: credentials.createCsr('svc-self', next) });
+  assert.equal(r.registry.getClient('svc-self').fingerprint256, out.fingerprint256);
+
+  const report = await r.svc.reconcile();
+  assert.deepEqual(report.imported.map((i) => i.fingerprint256), [out.fingerprint256]);
+  assert.equal(report.repaired.length, 0, 'the broker entry was not rolled back');
+  assert.equal(r.registry.getClient('svc-self').fingerprint256, out.fingerprint256);
+  const active = await r.store.latestActive('svc-self');
+  assert.equal(active.fingerprint256, out.fingerprint256);
+  assert.equal(active.created_by, 'self:svc-self');
+  assert.equal(active.generation, 2);
+  assert.equal(r.pki.find(first.serial).status, 'issued'); // still in grace
+
+  r.renewal.onAuthenticated({ clientId: 'svc-self', fingerprint256: out.fingerprint256, notAfter: out.notAfter, reason: 'current' });
+  const again = await r.svc.reconcile();
+  assert.equal(again.imported.length, 0);
+  assert.equal(r.pki.find(first.serial).status, 'revoked');
+
+  const list = await r.svc.certificates();
+  const row = list.clients.find((c) => c.clientId === 'svc-self');
+  assert.equal(row.state, 'switched');
+  assert.equal(row.in_sync, true);
+  assert.ok(row.notAfter);
+  // key stayed with the client: nothing secret stored for it
+  assert.equal(active.sealed_secrets, null);
+  assert.ok(key);
+});
+
+test('admin: renewal request and recovery ticket go to the broker', { skip }, async () => {
+  const r = rig();
+  await r.svc.register({ clientId: 'svc-adm', kind: 'service', keyMode: 'csr', csr: service('svc-adm').csr, acl, idempotencyKey: 'enrol-adm', actor: ACTOR });
+  await r.svc.requestRenewal('svc-adm', { actor: ACTOR, rotateKey: true });
+  let row = (await r.svc.certificates()).clients.find((c) => c.clientId === 'svc-adm');
+  assert.equal(row.state, 'requested');
+  const ticket = await r.svc.recoveryTicket('svc-adm', { actor: ACTOR, ttlHours: 2 });
+  assert.ok(Date.parse(ticket.expiresAt) > Date.now());
+  row = (await r.svc.certificates()).clients.find((c) => c.clientId === 'svc-adm');
+  assert.equal(row.recoveryTicket.usedAt, null);
 });

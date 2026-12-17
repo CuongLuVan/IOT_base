@@ -5,7 +5,8 @@
     "fs": "^0.0.1-security",
     "mosca": "^2.8.3",
     "parse-json": "^8.3.0",
-    "iot-service-mesh": "file:../packages/service-mesh"
+    "iot-service-mesh": "file:../packages/service-mesh",
+    "iot-mqtt-credentials": "file:../packages/mqtt-credentials"
   },
   "scripts": {
     "start": "node MqttBroker1885.js",

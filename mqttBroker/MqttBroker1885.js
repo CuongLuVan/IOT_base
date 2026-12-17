@@ -87,6 +87,8 @@ var tlsOptionsExtended = {
   revokedPath: __dirname + '/mqtt_revoked.json'
 };
 var brokerRegistry = require('./registry');
+// Certificate renewal service (registry/renewalGateway.js), created in startRegistry().
+var certRenewal = null;
 
 if (enableTLSCertificate) {
   try {
@@ -365,6 +367,15 @@ function verifyDeviceCertificate(client, identity, callback) {
       });
       if (!verdict.ok) {
         console.warn('mTLS authentication failed for', identity, '(' + verdict.reason + ') peer fingerprint:', peer && peer.fingerprint256);
+      } else if (certRenewal && peer && peer.fingerprint256) {
+        // A client that connects with its renewed certificate has switched: its
+        // predecessor (kept for the grace period) is retired now.
+        certRenewal.onAuthenticated({
+          clientId: identity,
+          fingerprint256: String(peer.fingerprint256).toUpperCase(),
+          notAfter: peer.valid_to ? new Date(peer.valid_to).toISOString() : null,
+          reason: verdict.reason
+        });
       }
       callback(verdict.ok);
     });
@@ -807,10 +818,17 @@ var moscaSessions = {
 // BROKER_REGISTRY_PORT enables the HTTPS + mTLS registry API (registry/api.js);
 // the sweep also applies changes made by another process (expired rotation
 // grace periods, revocations) to sessions that are already connected.
+// BROKER_RENEWAL_PORT enables the certificate renewal gateway (registry/renewalGateway.js).
 function startRegistry() {
   var registry = brokerRegistry.createRegistry({ brokerDir: __dirname, sessions: moscaSessions });
   try {
-    brokerRegistry.startFromEnv({ registry: registry, brokerDir: __dirname });
+    certRenewal = brokerRegistry.startRenewalFromEnv({ registry: registry, brokerDir: __dirname }).service;
+  } catch (err) {
+    console.error('Certificate renewal gateway not started:', err.message);
+    certRenewal = brokerRegistry.createRenewalService({ registry: registry, brokerDir: __dirname, pki: null });
+  }
+  try {
+    brokerRegistry.startFromEnv({ registry: registry, brokerDir: __dirname, renewal: certRenewal });
   } catch (err) {
     console.error('Broker Registry API not started:', err.message);
   }
@@ -818,6 +836,7 @@ function startRegistry() {
   if (enableTLSCertificate && sweepMs > 0) {
     setInterval(function() {
       try {
+        certRenewal.sweep();
         registry.sweepSessions();
       } catch (err) {
         console.error('Session sweep failed:', err.message);

@@ -83,6 +83,20 @@
 #endif
 #define TLS_TX_BUFFER_SIZE 512
 #define MQTT_RETRY_INTERVAL_MS 5000UL
+
+// Certificate renewal (CertRenewal.cpp). The broker's renewal policy
+// (mqtt_renewal_policy.json) decides when to renew; these are the fallbacks
+// used while the gateway is unreachable.
+#define CERT_RENEW_GATEWAY_PORT 8884                       // "renew_port" in the MQTT settings overrides it
+#define CERT_RENEW_BEFORE_DAYS 30                          // renew this long before notAfter
+#define CERT_RENEW_CHECK_INTERVAL_MS (12UL * 3600UL * 1000UL)
+#define CERT_RENEW_RETRY_MIN_MS (5UL * 60UL * 1000UL)      // first retry after a failure, then doubled
+#define CERT_RENEW_RETRY_MAX_MS (6UL * 3600UL * 1000UL)
+#define CERT_RENEW_FIRST_CHECK_MS (60UL * 1000UL)          // after boot, once MQTT had a chance to connect
+#define CERT_RENEW_ROTATE_KEY 1                            // default when the gateway does not say: new private key
+#define CERT_RENEW_ALLOW_RECOVERY 1                        // expired: try /v1/self/recover (needs an admin ticket)
+#define CERT_RENEW_TRIAL_FAILURES 3                        // failed connects with the new certificate before falling back
+#define CERT_RENEW_RESPONSE_MAX 1800                       // gateway answer (certificate JSON), bytes
 // MQTT reconnection. connect() waits between attempts itself: the first retry
 // after MQTT_RECONNECT_BACKOFF_MIN_MS, doubling up to MQTT_RECONNECT_BACKOFF_MAX_MS,
 // plus up to MQTT_RECONNECT_JITTER_PERCENT % random jitter; a successful

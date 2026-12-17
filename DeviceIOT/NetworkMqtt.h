@@ -23,7 +23,14 @@ public:
     bool publish(const String& payload);
     // Services the client; incoming commands are dispatched from here.
     void loop();
+    // Certificate renewal (CertRenewal.cpp, ENABLE_CERT_RENEWAL): checks the
+    // client certificate when due and renews / rotates it through the broker's
+    // renewal gateway. May block like connect() (one HTTPS request).
+    void serviceCertificate(uint32_t nowMs);
 };
+
+// /setup stored new credentials: abandons a certificate renewal in progress.
+void discardCertificateRenewal();
 
 #if ENABLE_COMMAND_PASSWORD
 // true when received equals the device password (constant time).

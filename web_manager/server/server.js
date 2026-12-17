@@ -41,4 +41,6 @@ app.listen(app.get('port'), app.get('host'), () => {
   console.log('Server is running at http://' + app.get('host') + ':' + app.get('port'));
   // Periodic DB <-> PKI <-> broker reconciliation of MQTT client provisioning.
   require('./services/mqttProvisioning/index.js').startReconciler();
+  // Automatic renewal of web_manager's own MQTT client certificate (MQTT_RENEWAL_URL).
+  try { require('./services/mqtt/mqttService.js').startCertRenewal(); } catch (e) { console.warn('[cert-renewer] not started: ' + e.message); }
 });

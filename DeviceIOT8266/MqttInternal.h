@@ -4,6 +4,7 @@
 //   NetworkMqtt.cpp       public API (NetworkMqtt.h)
 //   MqttTransport.cpp      settings, TLS credentials, connect / reconnect, publish pipeline
 //   MqttSecurity.cpp       hex, replay metadata, HMAC sign / verify
+//   CertRenewal.cpp        certificate renewal / key rotation through the broker gateway
 //   AsconSession.cpp       Ascon session key, encrypt / decrypt, key handshake
 //   CommandDispatcher.cpp  MQTT callback, LAN entry (+ LAN session helpers), command password, route table
 //   CommandHandlers.cpp    com 1, 2, 4, 5, 7, 8..13, 14, 17, 18
@@ -37,7 +38,33 @@ bool connected();
 void service();
 // Publishes the final wire text to the publish topic, never retained.
 bool send(const String& payload);
+// --- certificate renewal (CertRenewal.cpp) ---
+// Settings and credentials loaded.
+bool ready();
+const char* clientId();
+// The next connects use this renewed pair (not yet in EEPROM); false (and the
+// stored pair kept) when it cannot be loaded. Closes the current session.
+bool useStagedCredentials(const String& certificate, const String& privateKey);
+// Back to the pair stored in EEPROM (also after it was replaced by a commit).
+bool usePrimaryCredentials();
+bool usingStagedCredentials();
+// CertRenewal.cpp wrote the staged pair to EEPROM.
+void stagedCredentialsCommitted();
+// HTTPS request to the broker host's renewal gateway ("renew_port"), mutual
+// TLS with the credentials in use. Closes the MQTT session first (one TLS
+// session at a time). Returns the HTTP status, 0 on a network / TLS failure.
+int httpsRequest(const char* method, const char* path, const String& body, String& response);
 }  // namespace transport
+
+namespace cert_renewal {
+// Network task, every loop: checks the certificate when due and renews it.
+void service(uint32_t nowMs);
+// From transport::connect(): ok after CONNACK + subscribe; !ok only when the
+// broker refused the credentials (CONNACK 4 / 5).
+void onConnectResult(bool ok, bool usingStaged);
+// /setup stored new credentials: a renewal in progress is abandoned.
+void discardStaged();
+}  // namespace cert_renewal
 
 // Publish pipeline: Ascon encryption (when enabled), replay metadata, HMAC
 // signature, then one serialisation. The broker checks replay fields and the

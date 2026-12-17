@@ -255,6 +255,9 @@ void serviceMqtt(uint32_t nowMs)
         }
     }
     mqtt.loop();
+#if ENABLE_CERT_RENEWAL
+    mqtt.serviceCertificate(nowMs);
+#endif
     const bool connected = mqtt.isConnected();
     if (connected && !mqttWasConnected) {
         statusDirty = haveStatus;  // Publish the current state after every (re)connect.

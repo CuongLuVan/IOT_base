@@ -160,6 +160,21 @@ export const confirmMqttKeyHandover = (token) => {
   return  httpPostData(API_URL + 'mqtt-clients/handover/confirm' ,{ token });
 }
 
+// MQTT certificate lifetime (web_manager /api/mqtt-clients, admin levels only).
+// List without the "please wait" popup: the page refreshes it periodically.
+export const getMqttCertificates = () => {
+  const url = API_URL + 'mqtt-clients/certificates';
+  return axios.get(url, getHeader(url)).then((response) => response.data);
+}
+// The client renews at its next check; rotateKey: true asks for a new private key too.
+export const requestMqttCertificateRenewal = (clientId, rotateKey) => {
+  return httpPostData(API_URL + 'mqtt-clients/' + encodeURIComponent(clientId) + '/renewal-request', rotateKey == null ? {} : { rotate_key: rotateKey });
+}
+// One renewal of the EXPIRED registered certificate within ttlHours (never a revoked one).
+export const issueMqttRecoveryTicket = (clientId, ttlHours) => {
+  return httpPostData(API_URL + 'mqtt-clients/' + encodeURIComponent(clientId) + '/recovery-ticket', ttlHours ? { ttl_hours: ttlHours } : {});
+}
+
 // Device status history (web_manager: MongoDB sensor_data, admin only).
 export const getDeviceHistoryDevices = () => {
   return httpGetData(API_URL + 'mongodb/device-history/devices');

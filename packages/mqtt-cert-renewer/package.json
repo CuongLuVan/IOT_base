@@ -1,0 +1,16 @@
+{
+  "name": "iot-mqtt-cert-renewer",
+  "version": "1.0.0",
+  "description": "Automatic renewal / key rotation of a backend's own MQTT client certificate through the broker renewal gateway.",
+  "main": "index.js",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "iot-mqtt-credentials": "file:../mqtt-credentials"
+  },
+  "engines": {
+    "node": ">= 16"
+  }
+}

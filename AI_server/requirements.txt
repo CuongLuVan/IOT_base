@@ -3,3 +3,4 @@ pandas
 scikit-learn
 paho-mqtt>=1.6
 python-dotenv
+cryptography>=41

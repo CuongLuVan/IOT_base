@@ -1,4 +1,5 @@
 {
   "web_manager": ["pki:sign", "pki:revoke", "pki:read"],
+  "mqtt_broker": ["pki:renew", "pki:read"],
   "monitoring": ["pki:read"]
 }

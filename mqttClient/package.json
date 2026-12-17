@@ -26,6 +26,7 @@
     "mongoose": "file:../packages/db-adapter-mongoose",
     "mongoose-original": "npm:mongoose@^5.11.8",
     "db-adapter": "file:../packages/db-adapter",
+    "iot-mqtt-cert-renewer": "file:../packages/mqtt-cert-renewer",
     "morgan": "~1.9.1",
     "mqtt": "^4.2.6",
     "mysql": "^2.18.1",
