@@ -1,12 +1,16 @@
 #include "SystemTask.h"
 
 #include <ArduinoJson.h>
+#include <esp_heap_caps.h>
+#include <esp_system.h>
+#include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <time.h>
 
 #include "Automation.h"
 #include "Clock.h"
+#include "SafeRestart.h"
 #include "DebugInfo.h"
 #include "HighSpeedSampler.h"
 #include "ScheduleEngine.h"
@@ -48,6 +52,8 @@ TaskHandle_t taskHandles[kTaskCount] = {};
 uint32_t lastCycleMs = 0;
 bool cycleStarted = false;
 uint32_t cycleOverruns = 0;
+bool heapCritical = false;
+uint32_t heapCriticalSinceMs = 0;
 #if SYSTEM_TASK_DEBUG_LOG
 uint32_t lastDebugLogMs = 0;
 #endif
@@ -76,7 +82,7 @@ void addTaskStates(SystemTaskSnapshot& snapshot)
 void refreshSnapshot()
 {
     SystemTaskSnapshot snapshot = {};
-    snapshot.uptimeMs = millis();
+    snapshot.uptimeMs = static_cast<uint64_t>(esp_timer_get_time()) / 1000ULL;
     snapshot.cycleOverruns = cycleOverruns;
     snapshot.freeHeapBytes = ESP.getFreeHeap();
     snapshot.minFreeHeapBytes = ESP.getMinFreeHeap();
@@ -126,6 +132,33 @@ void logDebugSummary()
 #endif
 }
 
+// Restarts before a fragmented heap makes every allocation (JSON, String,
+// TLS) fail. A short dip (TLS handshake, HTTP request) is ignored.
+void checkHeap(uint32_t nowMs)
+{
+#if HEAP_CRITICAL_RESTART_AFTER_MS > 0
+    const size_t largestBlock = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+    if (largestBlock >= HEAP_CRITICAL_LARGEST_BLOCK_BYTES) {
+        heapCritical = false;
+        return;
+    }
+    if (!heapCritical) {
+        heapCritical = true;
+        heapCriticalSinceMs = nowMs;
+        DEVICE_LOGF_WARNING("[SystemTask] Largest free heap block %u B, free %u B\n",
+                            static_cast<unsigned>(largestBlock), static_cast<unsigned>(ESP.getFreeHeap()));
+        return;
+    }
+    if (nowMs - heapCriticalSinceMs < HEAP_CRITICAL_RESTART_AFTER_MS) return;
+    // A capture holds its buffers only up to HS_CAPTURE_MAX_DURATION_MS.
+    if (HighSpeedSampler::GetInstance().isSamplingActive()) return;
+    DEVICE_LOGF_ERROR("[SystemTask] Heap exhausted (largest block %u B)\n", static_cast<unsigned>(largestBlock));
+    safe_restart::restart("heap exhausted");
+#else
+    (void)nowMs;
+#endif
+}
+
 void addCount(platform_sync::AtomicU32* counters, UdpPacketType type, uint32_t count)
 {
     const int index = captureIndex(type);
@@ -140,6 +173,11 @@ void SystemTask::setup()
     lastCycleMs = 0;
     cycleStarted = false;
     cycleOverruns = 0;
+    heapCritical = false;
+    // Field diagnostics: why the previous run ended (esp_reset_reason_t:
+    // 1 power-on, 3 software restart, 4 panic, 5/6 interrupt / task
+    // watchdog, 9 brown-out).
+    DEVICE_LOGF_INFO("[Boot] Reset reason %d\n", static_cast<int>(esp_reset_reason()));
     Automation::setup();
 }
 
@@ -169,6 +207,7 @@ void SystemTask::service()
     lastCycleMs = now;
 
     task_watchdog::restartIfStalled();
+    checkHeap(now);
     Automation::runSchedules(time(nullptr));
     // A flash commit stalls both cores (cache disabled): not during a capture.
     Automation::flushSettingsIfDue(now, !HighSpeedSampler::GetInstance().isSamplingActive());

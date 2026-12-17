@@ -63,6 +63,10 @@
 #define RANGE_TIMING_BUDGET_US 33000UL
 #define RANGE_READ_TIMEOUT_MS 200
 #define RANGE_INIT_RETRY_MS 10000UL
+// A slave that lost sync (noise, brown-out, reset mid-transfer) can hold SDA
+// low forever; then every transfer fails. Bus recovery (9 SCL pulses + STOP)
+// runs at most this often while the bus is seen stuck.
+#define I2C_BUS_RECOVERY_MIN_INTERVAL_MS 5000UL
 // One passage = distance above, then below, this value (40 cm).
 #define PASSAGE_THRESHOLD_MM 400
 // Throttle of sensor-only publishes (temperature / humidity). Passage counts
@@ -192,6 +196,20 @@
 #define DNS_PROBE_INTERVAL_MS 60000UL
 #define DNS_PROBE_TIMEOUT_MS 10000UL
 #define INTERNET_DOWN_RECONNECT_MS 300000UL
+// Last resort when the Wi-Fi cycle above did not help: with Wi-Fi online but
+// MQTT still down (broker unreachable, SNTP never synced, TLS stack or heap in
+// a bad state), restart after MQTT_DOWN_RESTART_AFTER_MS. When the largest
+// free heap block is too small for a TLS session (mbedTLS needs ~16 KB input
+// buffer + context), restart sooner, after MQTT_DOWN_LOW_HEAP_RESTART_AFTER_MS.
+// 0 = never. Note: a restart switches every output OFF (TaskDevice::setup).
+#define MQTT_DOWN_RESTART_AFTER_MS 3600000UL
+#define MQTT_DOWN_LOW_HEAP_RESTART_AFTER_MS 600000UL
+#define TLS_MIN_LARGEST_HEAP_BLOCK_BYTES 24576UL
+// Heap guard (SystemTask): restart when the largest free block stays below
+// HEAP_CRITICAL_LARGEST_BLOCK_BYTES for HEAP_CRITICAL_RESTART_AFTER_MS,
+// before allocations (JSON, String, TLS) start failing everywhere. 0 = never.
+#define HEAP_CRITICAL_LARGEST_BLOCK_BYTES 8192UL
+#define HEAP_CRITICAL_RESTART_AFTER_MS 120000UL
 
 // Network task period: 1 ms during a high-speed capture keeps the UDP queue
 // drained, NETWORK_TASK_IDLE_PERIOD_MS otherwise.

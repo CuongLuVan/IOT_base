@@ -11,7 +11,7 @@
 #include "TaskWatchdog.h"
 
 struct SystemTaskSnapshot {
-    uint32_t uptimeMs;
+    uint64_t uptimeMs;  // esp_timer: does not wrap after 49.7 days like millis().
     uint32_t cycleOverruns;  // Monitoring cycles that started at least one interval late.
     uint32_t freeHeapBytes;
     uint32_t minFreeHeapBytes;

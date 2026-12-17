@@ -10,6 +10,7 @@ namespace aht10 {
 constexpr uint8_t kI2cAddress = 0x38;
 constexpr uint8_t kInitCommand[3] = {0xE1, 0x08, 0x00};
 constexpr uint8_t kMeasureCommand[3] = {0xAC, 0x33, 0x00};
+constexpr uint8_t kSoftResetCommand = 0xBA;
 constexpr uint8_t kFrameSize = 6;
 constexpr uint8_t kStatusBusy = 0x80;
 constexpr uint8_t kStatusCalibrated = 0x08;

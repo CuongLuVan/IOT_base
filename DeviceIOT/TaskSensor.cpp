@@ -19,6 +19,7 @@
 #elif DEVICE_SERVICE_ID == DEVICE_SERVICE_PEOPLE_COUNTER
 #include <VL53L0X.h>  // Pololu "VL53L0X" library.
 #include <Wire.h>
+#include <driver/gpio.h>
 
 #include "Aht10.h"
 #include "PassageCounter.h"
@@ -157,6 +158,72 @@ uint32_t rangeNextPollMs = 0;
 uint32_t rangeNextInitMs = 0;
 uint8_t rangeTimeouts = 0;
 constexpr uint8_t kRangeTimeoutsBeforeReinit = 5;
+bool i2cRecoveryDone = false;
+uint32_t lastI2cRecoveryMs = 0;
+
+// ---- I2C bus recovery -------------------------------------------------------
+
+void startI2c()
+{
+    Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
+    Wire.setClock(I2C_CLOCK_HZ);
+}
+
+// Reads the pad level even while the pin belongs to the I2C controller
+// (digitalRead() of the Arduino core refuses pins not attached as GPIO).
+int pinLevel(int pin)
+{
+    return gpio_get_level(static_cast<gpio_num_t>(pin));
+}
+
+// Between transfers an idle bus reads SDA and SCL high (pull-ups). A slave
+// that lost sync in the middle of a byte keeps SDA low and blocks every
+// transfer until the power is cut: clock it out (up to 9 SCL pulses), send a
+// STOP and restart the controller, then re-initialize both sensors. Runs only
+// from TaskSensor, the only user of the bus.
+void recoverI2cBusIfStuck(uint32_t nowMs)
+{
+    if (pinLevel(I2C_SDA_PIN) == HIGH && pinLevel(I2C_SCL_PIN) == HIGH) return;
+    if (i2cRecoveryDone && nowMs - lastI2cRecoveryMs < I2C_BUS_RECOVERY_MIN_INTERVAL_MS) return;
+    i2cRecoveryDone = true;
+    lastI2cRecoveryMs = nowMs;
+    DEVICE_LOGF_WARNING("[Sensor] I2C bus stuck (SDA=%d SCL=%d); recovering\n", pinLevel(I2C_SDA_PIN),
+                        pinLevel(I2C_SCL_PIN));
+
+    Wire.end();
+    pinMode(I2C_SDA_PIN, INPUT_PULLUP);
+    pinMode(I2C_SCL_PIN, OUTPUT_OPEN_DRAIN);
+    digitalWrite(I2C_SCL_PIN, HIGH);
+    delayMicroseconds(10);
+    for (uint8_t pulse = 0; pulse < 9 && pinLevel(I2C_SDA_PIN) == LOW; ++pulse) {
+        digitalWrite(I2C_SCL_PIN, LOW);
+        delayMicroseconds(10);
+        digitalWrite(I2C_SCL_PIN, HIGH);
+        delayMicroseconds(10);
+    }
+    // STOP: SDA rises while SCL is high.
+    pinMode(I2C_SDA_PIN, OUTPUT_OPEN_DRAIN);
+    digitalWrite(I2C_SDA_PIN, LOW);
+    delayMicroseconds(10);
+    digitalWrite(I2C_SCL_PIN, HIGH);
+    delayMicroseconds(10);
+    digitalWrite(I2C_SDA_PIN, HIGH);
+    delayMicroseconds(10);
+    pinMode(I2C_SDA_PIN, INPUT_PULLUP);
+    pinMode(I2C_SCL_PIN, INPUT_PULLUP);
+
+    startI2c();
+    DEVICE_LOGF_INFO("[Sensor] I2C bus after recovery: SDA=%d SCL=%d\n", pinLevel(I2C_SDA_PIN),
+                     pinLevel(I2C_SCL_PIN));
+    // Both sensors may have lost their configuration.
+    ahtPresent = false;
+    if (rangePresent) {
+        rangePresent = false;
+        working.distanceValid = false;
+    }
+    rangeTimeouts = 0;
+    rangeNextInitMs = nowMs;
+}
 
 // ---- AHT10 ----------------------------------------------------------------
 
@@ -170,6 +237,11 @@ bool ahtWrite(const uint8_t (&command)[3])
 bool ahtBegin()
 {
     delay(40);  // Power-up time.
+    // Soft reset first: clears a sensor left in a bad state by a failed transfer.
+    Wire.beginTransmission(aht10::kI2cAddress);
+    Wire.write(aht10::kSoftResetCommand);
+    (void)Wire.endTransmission();
+    delay(20);
     if (!ahtWrite(aht10::kInitCommand)) return false;
     delay(10);
     return true;
@@ -213,6 +285,7 @@ void serviceAht(uint32_t nowMs)
 
     DEVICE_LOG_WARNING("[Sensor] AHT10 did not answer");
     ahtPresent = false;  // Re-initialize on the next attempt.
+    recoverI2cBusIfStuck(nowMs);
     if (working.ahtValid) {
         working.ahtValid = false;
         publishSample();
@@ -241,6 +314,7 @@ void serviceRange(uint32_t nowMs)
             DEVICE_LOG_INFO("[Sensor] VL53 distance sensor online");
         } else {
             DEVICE_LOG_WARNING("[Sensor] VL53 init failed (check wiring, 3.3V, address 0x29); retrying");
+            recoverI2cBusIfStuck(nowMs);
         }
         return;
     }
@@ -257,6 +331,7 @@ void serviceRange(uint32_t nowMs)
             working.distanceValid = false;
             rangePresent = false;
             rangeTimeouts = 0;
+            recoverI2cBusIfStuck(nowMs);
         }
         return;
     }
@@ -289,8 +364,7 @@ void TaskSensor::setup()
     DEVICE_LOG_INFO("[Sensor] PM-D4 initialized; waiting for first scheduled sample");
 #elif DEVICE_SERVICE_ID == DEVICE_SERVICE_PEOPLE_COUNTER
     working = {};
-    Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
-    Wire.setClock(I2C_CLOCK_HZ);
+    startI2c();
     // Bus scan: expect 0x29 (VL53) and 0x38 (AHT10).
     for (uint8_t address = 1; address < 127; ++address) {
         Wire.beginTransmission(address);

@@ -154,6 +154,12 @@ cycle is armed again only after MQTT connected.
 4. Broker unreachable for `INTERNET_DOWN_RECONNECT_MS`: cycle Wi-Fi once.
 5. Offline for `WIFI_CONFIG_PORTAL_AFTER_MS`: Wi-Fi page access point (station keeps retrying).
 6. Offline for `WIFI_RESTART_AFTER_OFFLINE_MS`: restart.
+7. DeviceIOT: still online without MQTT after step 4, for
+   `MQTT_DOWN_RESTART_AFTER_MS` (or `MQTT_DOWN_LOW_HEAP_RESTART_AFTER_MS` when
+   the largest free heap block is below `TLS_MIN_LARGEST_HEAP_BLOCK_BYTES`):
+   restart. Independently, SystemTask restarts when the largest free heap
+   block stays below `HEAP_CRITICAL_LARGEST_BLOCK_BYTES` for
+   `HEAP_CRITICAL_RESTART_AFTER_MS`. A restart switches the outputs OFF.
 
 ## Telemetry
 

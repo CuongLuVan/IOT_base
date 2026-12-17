@@ -24,6 +24,8 @@
 #include "define_All.h"
 
 #if defined(ESP32)
+#include <esp_heap_caps.h>
+
 #include "HighSpeedSampler.h"
 #include "HighSpeedUdpSender.h"
 #include "OtaUpdater.h"
@@ -257,6 +259,33 @@ void serviceInternetHealth(uint32_t nowMs)
     }
 }
 
+// Last resort after the Wi-Fi cycle of serviceInternetHealth(): a device that
+// stays online without MQTT for a long time restarts, which also clears a
+// fragmented heap or a wedged TLS / lwIP state that no reconnect fixes.
+void serviceMqttDownRestart(uint32_t nowMs)
+{
+#if MQTT_DOWN_RESTART_AFTER_MS > 0
+    if (role != Role::Station || !mqttDown || !internetCycleDone) return;
+#if defined(ESP32)
+    if (HighSpeedSampler::GetInstance().isSamplingActive()) return;
+    const size_t largestBlock = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+    const bool heapLow = largestBlock < TLS_MIN_LARGEST_HEAP_BLOCK_BYTES;
+#else
+    const size_t largestBlock = 0;
+    const bool heapLow = false;
+#endif
+    const uint32_t limitMs = heapLow ? MQTT_DOWN_LOW_HEAP_RESTART_AFTER_MS : MQTT_DOWN_RESTART_AFTER_MS;
+    const uint32_t downMs = nowMs - mqttDownSinceMs;
+    if (downMs < limitMs) return;
+    DEVICE_LOGF_ERROR("[Network] MQTT down for %lu s (DNS %s, largest heap block %u B)\n",
+                      static_cast<unsigned long>(downMs / 1000UL), link_probe::dnsStateName(dnsHealth),
+                      static_cast<unsigned>(largestBlock));
+    safe_restart::restart(heapLow ? "MQTT down, heap fragmented" : "MQTT down too long");
+#else
+    (void)nowMs;
+#endif
+}
+
 void serviceConnectivity(uint32_t nowMs)
 {
 #ifdef NETWORK_CONFIG_BUTTON_PIN
@@ -285,6 +314,7 @@ void serviceConnectivity(uint32_t nowMs)
     }
 #endif
     serviceInternetHealth(nowMs);
+    serviceMqttDownRestart(nowMs);
 }
 
 void serviceHttp(uint32_t nowMs)
