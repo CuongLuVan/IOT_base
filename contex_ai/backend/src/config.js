@@ -67,6 +67,8 @@ const config = {
   },
   ac: {
     commandTimeoutSec: num(process.env.AC_COMMAND_TIMEOUT_SEC, 60),
+    // resends of a SENT command that got no status/ack within commandTimeoutSec, then FAILED
+    commandRetries: num(process.env.AC_COMMAND_RETRIES, 1),
     // simulate = no MQTT publish, marks command per device capability (dev/demo only)
     simulate: bool(process.env.AC_SIMULATE, false),
   },

@@ -1,5 +1,6 @@
 const knex = require('../../config/knex.js');
 const broker = require('./brokerClient.js');
+const { EventEmitter } = require('events');
 const { ContextEngine, CONDITIONS } = require('./contextEngine.js');
 
 /**
@@ -40,6 +41,10 @@ const engine = new ContextEngine({
 });
 let started = false;
 let loaded = false;
+// Shared with automationService.js (scenes / multi-device automations): device
+// status, rejections, manual control and the 1 s tick are re-emitted here.
+const events = new EventEmitter();
+const extraDeviceSources = []; // () => iterable of device ids also to watch / poll
 
 // "pa": the device password, checked by the firmware on every command.
 function withPassword(device, command) {
@@ -105,13 +110,14 @@ async function loadDevices() {
   });
 }
 
-// Devices used by at least one context.
+// Devices used by at least one context or automation.
 function usedDevices() {
   const ids = new Set();
   engine.contexts.forEach((context) => {
     ids.add(context.sourceDeviceId);
     ids.add(context.targetDeviceId);
   });
+  extraDeviceSources.forEach((source) => { for (const id of source()) ids.add(id); });
   return [...ids].map((id) => devices.get(id)).filter(Boolean);
 }
 
@@ -121,12 +127,29 @@ function watchUsedDevices() {
   broker.subscribe(topics);
 }
 
+// DeviceIOT status, both wire forms (ENABLE_COMPRESS_JSON, DeviceIOT/Common.h):
+//   "co":"port,click,button,count" | {"port","click","button","count"}
+//   "va":"humi,temp,..." (x100)     | {"humi":50.12,"temp":27.5,...} (real units)
+// Sensors are always returned in the compact units (humidity / temperature x100),
+// the units context thresholds are written in.
 function parseStatus(data) {
   const status = {};
-  const co = String(data.co == null ? '' : data.co).split(',').map(Number);
-  if (data.co !== undefined && Number.isInteger(co[0])) status.port = co[0];
-  if (data.co !== undefined && Number.isInteger(co[1])) status.button = co[1];
-  if (data.va !== undefined) status.sensors = String(data.va).split(',').map(Number);
+  if (data.co && typeof data.co === 'object') {
+    if (Number.isInteger(data.co.port)) status.port = data.co.port;
+    if (Number.isInteger(data.co.click)) status.button = data.co.click;
+  } else if (data.co !== undefined) {
+    const co = String(data.co).split(',').map(Number);
+    if (Number.isInteger(co[0])) status.port = co[0];
+    if (Number.isInteger(co[1])) status.button = co[1];
+  }
+  if (data.va && typeof data.va === 'object') {
+    status.sensors = Object.entries(data.va).map(([key, value]) => {
+      const n = Number(value);
+      return key === 'humi' || key === 'temp' ? Math.round(n * 100) : n;
+    });
+  } else if (data.va !== undefined) {
+    status.sensors = String(data.va).split(',').map(Number);
+  }
   return status;
 }
 
@@ -143,7 +166,10 @@ function handleMessage(topic, payload) {
   // A command sent to a device by someone else: manual control.
   const commandedId = subToDevice.get(topic);
   if (commandedId !== undefined) {
-    if (data.com === 1 && !broker.isOwnMessage(payload)) engine.noteManual(commandedId);
+    if (data.com === 1 && !broker.isOwnMessage(payload)) {
+      engine.noteManual(commandedId);
+      events.emit('manual', commandedId);
+    }
     return;
   }
 
@@ -151,10 +177,13 @@ function handleMessage(topic, payload) {
   if (deviceId === undefined) return;
   if (data.rs === RESULT_WRONG_PASSWORD && data.va === undefined && data.co === undefined) {
     engine.handleRejected(deviceId, PASSWORD_ERROR);
+    events.emit('rejected', deviceId, PASSWORD_ERROR);
     return;
   }
   if (data.va === undefined && data.co === undefined) return;
-  engine.handleStatus(deviceId, parseStatus(data));
+  const status = parseStatus(data);
+  engine.handleStatus(deviceId, status);
+  events.emit('status', deviceId, status);
 }
 
 async function poll() {
@@ -190,7 +219,8 @@ async function start() {
       console.log('[Context] Loaded ' + rows.length + ' context(s)');
       poll();
       setInterval(poll, POLL_MS);
-      setInterval(() => engine.tick(), TICK_MS);
+      setInterval(() => { engine.tick(); events.emit('tick'); }, TICK_MS);
+      events.emit('loaded');
     } catch (error) {
       console.warn('[Context] Cannot load contexts (' + error.message + '); retrying in 60 s');
       setTimeout(load, 60000);
@@ -287,4 +317,21 @@ async function remove(owner, id) {
   engine.removeContext(Number(id));
 }
 
-module.exports = { start, list, save, remove, engine };
+// For automationService.js.
+function sendCommand(deviceId, command) {
+  const device = devices.get(deviceId);
+  if (!device) return Promise.reject(new Error('thiết bị không còn tồn tại'));
+  return broker.publish(device.mqtt_sub, withPassword(device, command));
+}
+function watchDevices(source) {
+  extraDeviceSources.push(source);
+}
+function refreshWatch() {
+  return loadDevices().then(watchUsedDevices);
+}
+const isLoaded = () => loaded;
+
+module.exports = {
+  start, list, save, remove, engine, parseStatus,
+  events, sendCommand, watchDevices, refreshWatch, isLoaded, badRequest,
+};

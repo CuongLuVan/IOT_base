@@ -725,6 +725,36 @@ var authorizeSubscribe = function(client, subscription, callback) {
   });
 };
 
+// User accounts ("acc_<account>", rules written by web_manager device sharing):
+// re-check the subscribe ACL on every delivery so a revoked share stops at once.
+// Aedes calls this synchronously, so the ACL is read with readFileSync and
+// cached until the file's mtime changes. Devices / services are not re-checked.
+var forwardAclCache = { mtimeMs: -1, value: null };
+function readAclSync() {
+  var stat = fs.statSync(aclOptions.aclPath);
+  if (stat.mtimeMs !== forwardAclCache.mtimeMs) {
+    forwardAclCache = { mtimeMs: stat.mtimeMs, value: JSON.parse(fs.readFileSync(aclOptions.aclPath, 'utf8')) };
+  }
+  return forwardAclCache.value;
+}
+var authorizeForward = function(client, packet) {
+  var identity = client && (client.id || client.user);
+  if (!enableACL || typeof identity !== 'string' || identity.indexOf('acc_') !== 0) {
+    return packet;
+  }
+  try {
+    var entry = getAclEntry(readAclSync(), identity);
+    var patterns = entry && entry.subscribe;
+    var allowed = Array.isArray(patterns) && patterns.some(function(pattern) {
+      return topicMatches(pattern, packet.topic);
+    });
+    return allowed ? packet : null;
+  } catch (err) {
+    console.error('ACL file not loaded for forward check:', err.message);
+    return null;
+  }
+};
+
 
 async function startBroker() {
   var { Aedes } = await import('aedes');
@@ -735,6 +765,7 @@ async function startBroker() {
   aedes.authenticate = authenticate;
   aedes.authorizePublish = authorizePublish;
   aedes.authorizeSubscribe = authorizeSubscribe;
+  aedes.authorizeForward = authorizeForward;
 
   aedes.on('client', function(client) {
      // console.log('client connected');

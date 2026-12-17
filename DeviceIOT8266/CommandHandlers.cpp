@@ -10,6 +10,7 @@
 #include "DebugInfo.h"
 #include "MqttInternal.h"
 #include "OnTimer.h"
+#include "RelayPolicy.h"
 #include "ScheduleCore.h"
 #include "ScheduleEngine.h"
 #include "TaskDevice.h"
@@ -243,6 +244,110 @@ void handleThresholdCommand(const CommandContext& context)
         DEVICE_LOGF_WARNING("[Threshold] %s\n", result.message);
     }
     status::sendReport(context.reply, COMMAND_TYPE_THRESHOLD, result, id);
+}
+
+
+namespace {
+
+void writeRelayPolicy(JsonDocument& reply, const relay_policy::Config& c)
+{
+    JsonArray groups = reply["il"].to<JsonArray>();
+    for (uint8_t group : c.groups) groups.add(group);
+    reply["dt"] = c.deadMs;
+    reply["pm"] = static_cast<int>(c.powerMode);
+    reply["pk"] = c.powerMask;
+    JsonArray cycles = reply["cy"].to<JsonArray>();
+    for (const relay_policy::Cycle& cycle : c.cycles) {
+        JsonArray row = cycles.add<JsonArray>();
+        row.add(cycle.mask);
+        row.add(cycle.onSeconds);
+        row.add(cycle.offSeconds);
+        row.add(cycle.enabled ? 1 : 0);
+    }
+}
+
+void sendRelayReply(ReplySink& sink, long com, CommandStatus status)
+{
+    JsonDocument reply;
+    reply["rc"] = com;
+    reply["rs"] = toWire(status);
+    writeRelayPolicy(reply, RelayPolicy::snapshot());
+    (void)sink.send(reply);
+}
+
+}  // namespace
+
+// {"com":17}: read; {"com":17,"il":[m1..m4],"dt":ms} interlock groups (pairwise
+// disjoint masks of >= 2 ports, [] = none) and dead time 0..10000 ms;
+// {"com":17,"pm":0|1|2,"pk":mask} power-on state (0 off, 1 "pk" ports ON,
+// 2 restore the last state). Reply {"rc":17,"rs":n,"il","dt","pm","pk","cy"}.
+void handleRelayPolicyCommand(const CommandContext& context)
+{
+    const JsonVariantConst f = context.fields;
+    bool ok = true;
+    if (!f["il"].isNull() || !f["dt"].isNull()) {
+        relay_policy::Config current = RelayPolicy::snapshot();
+        uint8_t groups[relay_policy::kGroupCount];
+        memcpy(groups, current.groups, sizeof(groups));
+        if (!f["il"].isNull()) {
+            JsonArrayConst list = f["il"].as<JsonArrayConst>();
+            if (list.isNull() || list.size() > relay_policy::kGroupCount) {
+                ok = false;
+            } else {
+                memset(groups, 0, sizeof(groups));
+                uint8_t index = 0;
+                for (JsonVariantConst item : list) {
+                    if (!item.is<long>() || item.as<long>() < 0 || item.as<long>() > 255) ok = false;
+                    else groups[index++] = static_cast<uint8_t>(item.as<long>());
+                }
+            }
+        }
+        long dead = current.deadMs;
+        if (ok && !readIntField(f, "dt", current.deadMs, 0, relay_policy::kMaxDeadMs, dead)) ok = false;
+        if (ok) ok = RelayPolicy::setInterlock(groups, static_cast<uint16_t>(dead));
+    }
+    if (ok && (!f["pm"].isNull() || !f["pk"].isNull())) {
+        relay_policy::Config current = RelayPolicy::snapshot();
+        long mode = static_cast<long>(current.powerMode);
+        long mask = current.powerMask;
+        ok = readIntField(f, "pm", mode, 0, 2, mode) && readIntField(f, "pk", mask, 0, 255, mask) &&
+             RelayPolicy::setPowerOn(static_cast<relay_policy::PowerMode>(mode), static_cast<uint8_t>(mask));
+    }
+    if (!ok) DEVICE_LOG_WARNING("[Relay] Invalid interlock / power-on settings");
+    sendRelayReply(context.reply, COMMAND_TYPE_RELAY_POLICY, ok ? CommandStatus::Ok : CommandStatus::Invalid);
+}
+
+// {"com":18,"id":1|2,"po":mask,"on":s,"of":s,"en":0|1}: cycle timer (ON "on"
+// seconds, OFF "of" seconds, repeated; 1..86400). {"com":18,"id":n,"en":0}
+// stops it. Two enabled cycles may not share a port. Reply as com 17.
+void handleCycleCommand(const CommandContext& context)
+{
+    const JsonVariantConst f = context.fields;
+    bool ok = true;
+    if (!f["id"].isNull()) {
+        long id = 0;
+        ok = readIntField(f, "id", 0, 1, relay_policy::kCycleCount, id);
+        if (ok) {
+            relay_policy::Cycle cycle = RelayPolicy::snapshot().cycles[id - 1];
+            long mask = cycle.mask;
+            long on = cycle.onSeconds;
+            long off = cycle.offSeconds;
+            long enabled = cycle.enabled ? 1 : 0;
+            ok = readIntField(f, "po", mask, 0, 255, mask) &&
+                 readIntField(f, "on", on, 0, static_cast<long>(relay_policy::kMaxCycleSeconds), on) &&
+                 readIntField(f, "of", off, 0, static_cast<long>(relay_policy::kMaxCycleSeconds), off) &&
+                 readIntField(f, "en", 1, 0, 1, enabled);
+            if (ok) {
+                cycle.mask = static_cast<uint8_t>(mask);
+                cycle.onSeconds = static_cast<uint32_t>(on);
+                cycle.offSeconds = static_cast<uint32_t>(off);
+                cycle.enabled = enabled == 1;
+                ok = RelayPolicy::setCycle(static_cast<uint8_t>(id - 1), cycle);
+            }
+        }
+    }
+    if (!ok) DEVICE_LOG_WARNING("[Relay] Invalid cycle timer");
+    sendRelayReply(context.reply, COMMAND_TYPE_CYCLE, ok ? CommandStatus::Ok : CommandStatus::Invalid);
 }
 
 }  // namespace mqtt

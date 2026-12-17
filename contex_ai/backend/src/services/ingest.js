@@ -1,6 +1,7 @@
 'use strict';
 const config = require('../config');
 const { nowIso, nowMs, parseTs, toDbDate } = require('../lib/time');
+const { decodeFirmwareStatus, isEncryptedEnvelope } = require('../lib/firmwarePayload');
 
 // Normalises device payloads (existing firmware format and the spec format) into one model.
 function normalize(topic, data) {
@@ -17,14 +18,37 @@ function normalize(topic, data) {
   } else {
     return null;
   }
-  const m = data.metrics && typeof data.metrics === 'object' ? data.metrics : data;
   out.payloadDeviceId = data.deviceId || data.device_id || null;
+  out.timestamp = data.timestamp;
+  out.messageId = data.messageId || data.message_id || null;
+  out.extra = null;
+  const fw = decodeFirmwareStatus(data);
+  if (fw) {
+    // DeviceIOT status: {"se","va","co"} (+ "timestamp"/"nonce" when replay protection is on).
+    out.kind = 'telemetry';
+    out.firmware = fw;
+    out.temperature = fw.metrics.temperature;
+    out.humidity = fw.metrics.humidity;
+    out.battery = null;
+    out.status = 'online';
+    out.messageId = out.messageId || (typeof data.nonce === 'string' ? `n:${data.nonce}` : null);
+    out.extra = {
+      service_type: fw.service, aqi: fw.metrics.aqi, pm1: fw.metrics.pm1, pm25: fw.metrics.pm25, pm10: fw.metrics.pm10,
+      distance_mm: fw.metrics.distance, people_count: fw.metrics.peopleCount, output_state: fw.device.port,
+    };
+    return out;
+  }
+  if (isEncryptedEnvelope(data)) { out.kind = 'encrypted'; return out; }
+  // A firmware command reply without device status ({"rc":..,"rs":..}): not a reading.
+  if (data.rc !== undefined && data.metrics === undefined && data.temperature === undefined && data.temperatureC === undefined) {
+    out.kind = 'reply';
+    return out;
+  }
+  const m = data.metrics && typeof data.metrics === 'object' ? data.metrics : data;
   out.temperature = m.temperatureC ?? m.temperature ?? null;
   out.humidity = m.humidityPct ?? m.humidity ?? null;
   out.battery = m.batteryPct ?? m.battery ?? null;
   out.status = typeof data.status === 'string' ? data.status : 'online';
-  out.messageId = data.messageId || data.message_id || null;
-  out.timestamp = data.timestamp;
   return out;
 }
 
@@ -44,6 +68,9 @@ async function handleSensorMessage(ctx, topic, buffer) {
 
   const n = normalize(topic, data);
   if (!n) return { accepted: false, reason: 'unsupported_topic' };
+  if (n.kind === 'reply') return { accepted: false, reason: 'not_telemetry' };
+  // Ascon end-to-end: only the device's key holder can read it; this service has no key.
+  if (n.kind === 'encrypted') return { accepted: false, reason: 'encrypted_payload' };
   if (n.payloadDeviceId && n.payloadDeviceId !== n.deviceId) {
     await ctx.audit({ action: 'ingest.rejected', objectType: 'sensor', objectId: n.deviceId, details: { reason: 'device_mismatch', topic } });
     return { accepted: false, reason: 'device_mismatch' };
@@ -95,13 +122,21 @@ async function handleSensorMessage(ctx, topic, buffer) {
     await trx('sensor_readings').insert({
       sensor_id: sensor.id, zone_id: sensor.zone_id, temperature, humidity,
       recorded_at: recordedAt, received_at: toDbDate(receivedMs), data_quality: quality, message_id: n.messageId,
+      ...(n.extra || {}),
     });
-    await trx('sensors').where({ id: sensor.id }).update({
+    const sensorUpdate = {
       last_seen_at: toDbDate(receivedMs), status: 'online',
       last_battery: isNum(n.battery) ? n.battery : sensor.last_battery,
-    });
+    };
+    if (n.firmware) {
+      sensorUpdate.service_type = n.firmware.service;
+      if (n.firmware.ip) sensorUpdate.last_ip = n.firmware.ip;
+      if (isNum(n.firmware.device.port)) sensorUpdate.last_output_state = n.firmware.device.port;
+    }
+    await trx('sensors').where({ id: sensor.id }).update(sensorUpdate);
   });
   if (quality === 'good') bus.emit('reading', { sensor_id: sensor.id, zone_id: sensor.zone_id, temperature, humidity, recorded_at: recordedAt });
+  if (n.extra) bus.emit('device_metrics', { sensor_id: sensor.id, zone_id: sensor.zone_id, recorded_at: recordedAt, ...n.extra });
   return { accepted: true, reason: quality === 'good' ? 'ok' : 'stored_invalid', quality };
 }
 

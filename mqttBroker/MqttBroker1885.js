@@ -712,6 +712,19 @@ var authorizeSubscribe = function(client, topic, callback) {
   authorizeTopic(client, topic, 'subscribe', callback);
 };
 
+// User accounts ("acc_<account>", rules written by web_manager device sharing):
+// re-check the subscribe ACL on every delivery, so a revoked share stops at once
+// instead of at the next reconnect. Devices and services are not re-checked
+// (their rules do not change at runtime and this costs one ACL read per message).
+var authorizeForward = function(client, packet, callback) {
+  var identity = client && (client.id || client.user);
+  if (!enableACL || typeof identity !== 'string' || identity.indexOf('acc_') !== 0) {
+    callback(null, true);
+    return;
+  }
+  authorizeTopic(client, packet.topic, 'subscribe', callback);
+};
+
 
 server.on('clientConnected', function(client) {
    // console.log('client connected');
@@ -740,4 +753,5 @@ function setup() {
    server.authenticate = authenticate;
    server.authorizePublish = authorizePublish;
    server.authorizeSubscribe = authorizeSubscribe;
+   server.authorizeForward = authorizeForward;
 }

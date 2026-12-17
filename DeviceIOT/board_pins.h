@@ -44,6 +44,8 @@
 #define PMD4_TX_PIN 17
 #define PMD4_SLEEP_PIN 32
 #define PMD4_SERIAL_BAUD_RATE 9600
+// IR LED driver (transistor + IR LED) for SUPPORT_IR_AC. GPIO4 is free on this board.
+#define IR_AC_SEND_PIN 4
 // Only PM-D4 readings are valid in this build. The wire-format positions stay
 // backward compatible: dust AQI, PM2.5, PM10 and PM1 are positions 3..6.
 #define THRESHOLD_SENSOR_COUNT 6
@@ -81,6 +83,9 @@
 #define I2C_SDA_PIN 4
 #define I2C_SCL_PIN 5
 #define I2C_CLOCK_HZ 400000
+// IR LED driver (transistor + IR LED) for SUPPORT_IR_AC. GPIO1 is free (not a
+// strapping or USB pin) on the ESP32-C3 Mini.
+#define IR_AC_SEND_PIN 1
 // Sensor numbers of the wire format ("va" and threshold rules):
 // 1 humidity x100, 2 temperature x100, 3 distance mm, 4 passage count.
 #define THRESHOLD_SENSOR_COUNT 4

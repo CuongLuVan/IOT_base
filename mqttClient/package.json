@@ -3,7 +3,8 @@
   "version": "0.0.0",
   "private": true,
   "scripts": {
-    "start": "nodemon index.js"
+    "start": "nodemon index.js",
+    "test": "node --test test/automationEngine.test.js test/parseStatus.test.js"
   },
   "dependencies": {
     "aedes": "^0.46.1",

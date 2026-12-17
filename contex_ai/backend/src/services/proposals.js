@@ -135,8 +135,9 @@ function createProposalService(ctx) {
     await transition(p.id, ['ACCEPTED'], { status: 'EXECUTING' });
     try {
       const sent = await ctx.ac.send(device, zone, { command_id: cmdId, temperature: p.recommended_setpoint, requested_by: user.id, proposal_id: p.id });
-      await db('ac_commands').where({ id: cmdId }).update({ status: 'SENT', sent_at: nowIso(), command_payload: JSON.stringify(sent.payload) });
-      if (!device.supports_feedback) { // one-way device: never claim verified completion
+      await db('ac_commands').where({ id: cmdId }).update({ status: 'SENT', sent_at: nowIso(), attempts: 1, command_payload: JSON.stringify(sent.payload) });
+      // awaitAck (IR bridge): stays SENT until the bridge acks (irBridge.handleAck) or tick() times out.
+      if (!device.supports_feedback && !sent.awaitAck) { // one-way device: never claim verified completion
         await db('ac_commands').where({ id: cmdId }).update({ status: 'SENT_UNVERIFIED', executed_at: nowIso() });
         await db('ac_devices').where({ id: device.id }).update({ current_setpoint: p.recommended_setpoint });
         await transition(p.id, ['EXECUTING'], { status: 'COMPLETED_UNVERIFIED', status_note: 'no_device_feedback' });
@@ -230,14 +231,38 @@ function createProposalService(ctx) {
       if (await transition(p.id, OPEN, { status: 'EXPIRED', status_note: 'final_expiry' })) out.expired++;
     }
     const cutoff = toDbDate(now - ctx.config.ac.commandTimeoutSec * 1000);
+    const maxAttempts = 1 + Math.max(0, ctx.config.ac.commandRetries || 0);
     for (const c of await db('ac_commands').where({ status: 'SENT' }).andWhere('sent_at', '<=', cutoff)) {
+      const attempts = c.attempts || 1;
+      if (attempts < maxAttempts && await resend(c, attempts)) { out.resent = (out.resent || 0) + 1; continue; }
       await db('ac_commands').where({ id: c.id }).update({ status: 'FAILED', error_message: 'no_response_from_device' });
+      if (!c.proposal_id) {
+        await ctx.notifier.toAdmins({ title: 'Điều hòa không phản hồi', body: 'Lệnh điều khiển tay đã gửi nhưng thiết bị không xác nhận.' });
+        continue;
+      }
       if (await transition(c.proposal_id, ['EXECUTING'], { status: 'FAILED', status_note: 'ac_no_response' })) {
         out.failed++;
         await ctx.notifier.toAdmins({ proposalId: c.proposal_id, title: 'Điều hòa không phản hồi', body: 'Lệnh đã gửi nhưng điều hòa không xác nhận. Cần kiểm tra thiết bị.' });
       }
     }
     return out;
+  }
+
+  // Same command id, fresh nonce/timestamp (broker replay rules) and, for IR, a fresh cid.
+  async function resend(c, attempts) {
+    const device = await db('ac_devices').where({ id: c.ac_device_id }).first();
+    if (!device) return false;
+    const settings = await ctx.getZoneSettings(device.zone_id);
+    const prev = JSON.parse(c.command_payload || '{}');
+    try {
+      const sent = await ctx.ac.send(device, settings.zone, { command_id: c.id, temperature: prev.temperature, requested_by: c.requested_by, proposal_id: c.proposal_id });
+      const n = await db('ac_commands').where({ id: c.id, status: 'SENT' }).update({ sent_at: nowIso(), attempts: attempts + 1, command_payload: JSON.stringify({ ...sent.payload, manual: prev.manual }) });
+      if (n) await ctx.audit({ action: 'ac.command_resent', objectType: 'ac', objectId: device.id, details: { command_id: c.id, attempt: attempts + 1 } });
+      return n > 0;
+    } catch (e) {
+      await db('ac_commands').where({ id: c.id }).update({ error_message: String(e.message).slice(0, 500) });
+      return false;
+    }
   }
 
   return { transition, create, get, accept, reject, snooze, cancel, cancelOpenForZone, reevaluateZone, tick, revalidate, hasActive, operatorsFor, canDecide, OPEN, ACTIVE, FINAL };

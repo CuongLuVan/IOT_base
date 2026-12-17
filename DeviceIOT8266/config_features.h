@@ -68,6 +68,18 @@
 // "mqtt_pass"). Wrong -> rejected with {"rc":<com>,"rs":6}. A device without
 // a password accepts commands without "pa".
 #define ENABLE_COMMAND_PASSWORD 1
+// LAN session (docs/LanControl.md "Phiên LAN", LanSession.cpp): challenge /
+// HMAC login with the device password, session key, increasing sequence
+// numbers (no replay) and a lockout after 5 failures in a row. Works without
+// the broker and never sends the password on the network.
+#define ENABLE_LAN_SESSION ENABLE_LAN_CONTROL
+// 1: only session commands are accepted on the LAN; the legacy POST /lan and
+// /control (password "pa" in clear) answer 403. Turn on once every client
+// (web_manager page) uses sessions.
+#define LAN_REQUIRE_SESSION 0
+#if ENABLE_LAN_SESSION && !ENABLE_LAN_CONTROL
+#error "ENABLE_LAN_SESSION needs ENABLE_LAN_CONTROL."
+#endif
 
 // Identifier of the service type supported by this firmware/application.
 #define DEVICE_SERVICE_ID 2

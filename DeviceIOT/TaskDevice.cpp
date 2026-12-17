@@ -10,6 +10,7 @@
 #include "DebugInfo.h"
 #include "OnTimer.h"
 #include "PortArbiter.h"
+#include "RelayPolicy.h"
 #include "ScheduleEngine.h"
 #include "Sync.h"
 #include "TaskWatchdog.h"
@@ -54,6 +55,10 @@ bool ready = false;
 port_arbiter::Arbiter arbiter(DEVICE_OUTPUT_MASK, BUTTON_TOGGLE_PORT_MASK);
 ButtonInput button;
 uint8_t outputPort = 0;
+// Interlock dead time and cycle timers (RelayPolicy); restarted on a settings change.
+relay_policy::InterlockGate interlockGate;
+relay_policy::CycleRunner cycleRunner;
+uint32_t policyGeneration = 0;
 // NON-OS: service() runs from a recurrent scheduled function; never nest it.
 bool serviceRunning = false;
 
@@ -146,14 +151,32 @@ void serviceOnce()
     inputs.nowMs = nowMs;
 
     port_arbiter::Report report;
-    const uint8_t port = arbiter.step(outputPort, inputs, report);
+    uint8_t port = arbiter.step(outputPort, inputs, report);
     logReport(inputs, report);
+
+    // Cycle timer edges, then the interlock: it applies to every source above.
+    const relay_policy::Config policy = RelayPolicy::snapshot();
+    const uint32_t generation = RelayPolicy::generation();
+    if (generation != policyGeneration) {
+        policyGeneration = generation;
+        cycleRunner.restart(nowMs);
+        interlockGate.reset();
+    }
+    const relay_policy::CycleRunner::Edges edges = cycleRunner.step(policy, nowMs);
+    if (edges.on != 0 || edges.off != 0) {
+        DEVICE_LOGF_INFO("[Device] Cycle on=0x%02X off=0x%02X\n", edges.on, edges.off);
+    }
+    port = static_cast<uint8_t>(((port | edges.on) & ~edges.off) & DEVICE_OUTPUT_MASK);
+    const uint8_t gated = interlockGate.apply(policy, outputPort, port, nowMs);
+    if (gated != port) DEVICE_LOGF_DEBUG("[Device] Interlock 0x%02X -> 0x%02X\n", port, gated);
+    port = gated;
 
     if (port == outputPort && !clicked) return;
     if (port != outputPort) {
         DEVICE_LOGF_DEBUG("[Device] port 0x%02X -> 0x%02X\n", outputPort, port);
         outputPort = port;
         writeOutputs(outputPort);
+        RelayPolicy::noteOutput(outputPort);
     }
     publish(outputPort, clicked);
 }
@@ -165,7 +188,11 @@ void TaskDevice::setup()
     for (const OutputPin& output : kOutputs) pinMode(output.pin, OUTPUT);
     pinMode(INPUT_PULLUP_PIN, INPUT_PULLUP);
     button.begin(DEVICE_BUTTON_PIN, INPUT_PULLUP, true, BUTTON_DEBOUNCE_MS);
-    outputPort = 0;
+    // Power-on state (RelayPolicy): OFF by default, a fixed mask, or the last state.
+    RelayPolicy::setup();
+    const relay_policy::Config policy = RelayPolicy::snapshot();
+    outputPort = relay_policy::powerOnState(policy, DEVICE_OUTPUT_MASK);
+    policyGeneration = RelayPolicy::generation();
     writeOutputs(outputPort);
     if (!commandQueue.create()) {
         DEVICE_LOG_ERROR("[Device] Cannot create command queue; MQTT / LAN control disabled");
@@ -173,6 +200,7 @@ void TaskDevice::setup()
     {
         platform_sync::CriticalSection section;
         publishedStatus = {};
+        publishedStatus.device_port = outputPort;
         ready = true;
     }
     DEVICE_LOG_INFO("[Device] Outputs and button initialized");

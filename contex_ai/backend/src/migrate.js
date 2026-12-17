@@ -133,6 +133,52 @@ async function migrate(db) {
     t.string('object_type', 32); t.string('object_id', 64); t.text('details'); ts(t);
     t.index(['object_type', 'object_id']);
   });
+  await runVersioned(db);
+}
+
+// Schema changes to existing tables. Each step runs once, in order, and is recorded in
+// schema_migrations; steps are idempotent (hasColumn) so a half-applied step can be re-run.
+const addColumns = async (db, table, cols) => {
+  for (const [name, fn] of cols) {
+    if (!(await db.schema.hasColumn(table, name))) await db.schema.alterTable(table, (t) => fn(t, name));
+  }
+};
+const dbl = (t, n) => t.double(n);
+const int = (t, n) => t.integer(n);
+const str = (len) => (t, n) => t.string(n, len);
+
+const VERSIONED = [
+  {
+    id: '20261217_01_firmware_metrics',
+    // se/va/co payload of DeviceIOT: dust, people counter, output state, LAN address.
+    up: async (db) => {
+      await addColumns(db, 'sensor_readings', [['service_type', int], ['aqi', dbl], ['pm1', dbl], ['pm25', dbl], ['pm10', dbl],
+        ['distance_mm', int], ['people_count', int], ['output_state', int]]);
+      await addColumns(db, 'sensors', [['service_type', int], ['last_ip', str(64)], ['last_output_state', int]]);
+    },
+  },
+  {
+    id: '20261217_02_ir_ac_bridge',
+    // IR air conditioners driven by a DeviceIOT ESP32 (com 16) and command retries.
+    up: async (db) => {
+      await addColumns(db, 'ac_devices', [['ir_protocol', str(32)], ['ir_model', int], ['bridge_client_id', str(64)],
+        ['command_topic', str(191)], ['command_password', str(128)], ['default_mode', str(8)], ['default_fan', str(8)]]);
+      await addColumns(db, 'ac_commands', [['attempts', (t, n) => t.integer(n).notNullable().defaultTo(0)],
+        ['wire_seq', (t, n) => t.bigInteger(n)], ['acked_at', str(32)]]);
+    },
+  },
+];
+
+async function runVersioned(db) {
+  if (!(await db.schema.hasTable('schema_migrations'))) {
+    await db.schema.createTable('schema_migrations', (t) => { t.string('id', 64).primary(); t.string('applied_at', 32).notNullable(); });
+  }
+  const done = new Set((await db('schema_migrations').select('id')).map((r) => r.id));
+  for (const m of VERSIONED) {
+    if (done.has(m.id)) continue;
+    await m.up(db);
+    await db('schema_migrations').insert({ id: m.id, applied_at: new Date().toISOString() });
+  }
 }
 
 module.exports = { migrate };

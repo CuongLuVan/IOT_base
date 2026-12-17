@@ -244,8 +244,9 @@ function buildRouter(ctx) {
     await db('ac_commands').insert({ id: cmdId, ac_device_id: d.id, status: 'PENDING', requested_by: req.user.id, command_payload: JSON.stringify({ temperature: t, manual: true }) });
     try {
       const sent = await ctx.ac.send(d, s.zone, { command_id: cmdId, temperature: t, requested_by: req.user.id, proposal_id: null });
-      await db('ac_commands').where({ id: cmdId }).update({ status: d.supports_feedback ? 'SENT' : 'SENT_UNVERIFIED', sent_at: nowIso(), command_payload: JSON.stringify({ ...sent.payload, manual: true }) });
-      if (!d.supports_feedback) await db('ac_devices').where({ id: d.id }).update({ current_setpoint: t });
+      const waits = d.supports_feedback || sent.awaitAck; // IR bridge: wait for its ack
+      await db('ac_commands').where({ id: cmdId }).update({ status: waits ? 'SENT' : 'SENT_UNVERIFIED', sent_at: nowIso(), attempts: 1, command_payload: JSON.stringify({ ...sent.payload, manual: true }) });
+      if (!waits) await db('ac_devices').where({ id: d.id }).update({ current_setpoint: t });
     } catch (e) {
       await db('ac_commands').where({ id: cmdId }).update({ status: 'FAILED', error_message: e.message });
       throw new HttpError(502, 'ac_send_failed', e.message);

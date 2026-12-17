@@ -37,6 +37,15 @@ enum CommandType : uint8_t {
     // capture, DeviceIOT (ESP32) only. value 0 = stop, no value = read state.
     // Reply {"rc":15,"rs":n,"act":0|1}.
     COMMAND_TYPE_HIGH_SPEED_CAPTURE = 15,
+    // {"com":16,"pr":"<IRremoteESP8266 protocol>","md":<model>,"pw":0|1,"mo":1..5,
+    //  "tp":16..30,"fn":0..5,"cid":<u32>}: send one IR air-conditioner state,
+    // DeviceIOT with SUPPORT_IR_AC only (docs/IrAc.md). Reply {"rc":16,"rs":n,"cid":n}.
+    COMMAND_TYPE_IR_AC = 16,
+    // {"com":17[,"il":[masks],"dt":ms][,"pm":0..2,"pk":mask]}: interlock groups,
+    // dead time and power-on state (docs/Relay.md). Reply {"rc":17,"rs","il","dt","pm","pk","cy"}.
+    COMMAND_TYPE_RELAY_POLICY = 17,
+    // {"com":18,"id":1|2,"po":mask,"on":s,"of":s,"en":0|1}: repeating ON/OFF cycle timer.
+    COMMAND_TYPE_CYCLE = 18,
 };
 
 // Valid "com" range on the wire; anything else is rejected with rs=2.

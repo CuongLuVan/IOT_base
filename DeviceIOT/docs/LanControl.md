@@ -83,6 +83,49 @@ Trên mạng LAN không tin cậy:
   replay, nên một lệnh đã ký bị bắt được trên LAN có thể bị gửi lại;
 - hoặc tắt `ENABLE_LAN_CONTROL`.
 
+## Phiên LAN (khuyến nghị)
+
+Bật bằng `ENABLE_LAN_SESSION` (mặc định theo `ENABLE_LAN_CONTROL`), mã trong
+`LanSession.cpp` / `LanSessionCore.h`. Phiên LAN không cần broker hay Internet
+và **không gửi mật khẩu thiết bị lên mạng**:
+
+```
+POST /lan/hello  {}                                  -> {"ch":"<32 hex>","ttl":30}
+POST /lan/login  {"ch":"..","cn":"<16..64 hex>","pf":"<64 hex>"}
+                 pf = HMAC-SHA256(khóa = mật khẩu thiết bị, "login|" + ch + "|" + cn)
+                                                     -> {"sid":"<16 hex>","idle":600,"max":3600}
+khóa phiên sk  = HMAC-SHA256(khóa = mật khẩu thiết bị, "session|" + ch + "|" + cn)   (không truyền)
+POST /lan/s      {"sid":"..","seq":1,"data":"{\"com\":1,\"value\":1}","mac":"<64 hex>"}
+                 mac = HMAC-SHA256(khóa = sk, sid + "|" + seq + "|" + data)
+                                                     -> {"ip":"..","data":[...]} như /lan
+POST /lan/logout {"sid","seq","mac"}  mac trên sid + "|" + seq + "|logout"
+```
+
+- `ch` dùng một lần, hết hạn sau 30 s. `cn` do client sinh ngẫu nhiên.
+- `data` là **chuỗi** JSON của lệnh (đúng các byte đã tính MAC); lệnh trong phiên
+  không cần `"pa"`.
+- `seq` phải tăng nghiêm ngặt trong một phiên → lệnh bắt được không gửi lại được
+  (409).
+- Tối đa 2 phiên; phiên thứ 3 đẩy phiên ít dùng nhất ra. Phiên hết hạn sau 10
+  phút không có lệnh hoặc 1 giờ kể từ đăng nhập. Khởi động lại hoặc đổi mật
+  khẩu thiết bị → đóng mọi phiên.
+- **Khóa khi sai liên tiếp**: 5 lần sai (proof, MAC, hoặc `pa` sai trên `/lan`,
+  `/control`) → mọi route LAN trả `429 {"error":"locked","retry":<giây>}` trong
+  60 s; mỗi lần khóa tiếp theo gấp đôi, tối đa 15 phút. Đúng một lần thì đếm lại.
+- `LAN_REQUIRE_SESSION 1`: `/lan` và `/control` cũ (mật khẩu chữ rõ) trả 403.
+  Bật khi mọi client đã dùng phiên.
+- Lỗi: 400 sai định dạng, 401 proof/MAC sai hoặc phiên hết hạn, 409 `seq` lặp,
+  422 lệnh bị từ chối, 429 đang khóa.
+
+Giới hạn còn lại: HTTP không mã hóa, nên nội dung lệnh và trạng thái vẫn đọc
+được trên LAN (chỉ không giả mạo / phát lại được). Khi bật Ascon, lệnh vẫn phải
+mã hóa bằng khóa Ascon nên LAN vẫn không phải đường dự phòng (xem trên).
+Thu hồi quyền chia sẻ trên web_manager không đổi mật khẩu thiết bị: người đã
+biết mật khẩu vẫn đăng nhập phiên LAN được cho tới khi đổi mật khẩu trên thiết bị.
+
+Mã chưa được biên dịch / thử trên phần cứng trong môi trường phát triển hiện
+tại; test logic thuần nằm trong `tests/core_logic_test.cpp` (`make test`).
+
 ## web_manager
 
 Điều khiển LAN **không đi qua máy chủ web_manager**: trình duyệt trên máy

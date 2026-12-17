@@ -9,7 +9,9 @@
 
 #include "DebugInfo.h"
 #include "Memory.h"
+#include "LanSession.h"
 #include "MqttInternal.h"
+#include "MqttPlatform.h"
 #include "NetworkMqtt.h"
 
 // Declared by NetworkMqtt.h only with ENABLE_COMMAND_PASSWORD; always defined.
@@ -36,8 +38,13 @@ const CommandRoute kRoutes[] = {
     {COMMAND_TYPE_SCHEDULE_CLEAR, handleScheduleCommand},
     {COMMAND_TYPE_SCHEDULE_LIST, handleScheduleCommand},
     {COMMAND_TYPE_THRESHOLD, handleThresholdCommand},
+    {COMMAND_TYPE_RELAY_POLICY, handleRelayPolicyCommand},
+    {COMMAND_TYPE_CYCLE, handleCycleCommand},
 #if defined(ESP32)
     {COMMAND_TYPE_HIGH_SPEED_CAPTURE, handleHighSpeedCommand},
+#endif
+#if defined(ESP32) && SUPPORT_IR_AC
+    {COMMAND_TYPE_IR_AC, handleIrAcCommand},
 #endif
 };
 
@@ -147,9 +154,13 @@ ReplySink& brokerSink()
 void reloadCommandPassword()
 {
     password.loaded = false;
+#if ENABLE_LAN_SESSION
+    // Session keys derive from the old password.
+    lan_session::resetSessions();
+#endif
 }
 
-void dispatch(const char* data, size_t length, ReplySink& reply)
+void dispatch(const char* data, size_t length, ReplySink& reply, bool passwordVerified)
 {
     if (data == nullptr || length == 0 || length >= MQTT_PACKET_SIZE) {
         DEVICE_LOG_WARNING("[MQTT] Rejected empty or oversized command");
@@ -174,7 +185,7 @@ void dispatch(const char* data, size_t length, ReplySink& reply)
     const bool comValid =
         readIntField(document.as<JsonVariantConst>(), "com", 0, kCommandTypeMin, kCommandTypeMax, com);
     // After decryption: "pa" is inside the encrypted command.
-    if (ENABLE_COMMAND_PASSWORD && !commandPasswordMatches(document["pa"] | "")) {
+    if (ENABLE_COMMAND_PASSWORD && !passwordVerified && !commandPasswordMatches(document["pa"] | "")) {
         DEVICE_LOG_WARNING("[Auth] Rejected command with a wrong password");
         status::sendResult(reply, com, CommandStatus::WrongPassword);
         return;
@@ -223,5 +234,37 @@ String handleLanCommand(const char* json, size_t length)
     array += replies;
     array += ']';
     return array;
+}
+#endif
+
+#if ENABLE_LAN_SESSION
+String handleLanSessionCommand(const char* json, size_t length)
+{
+    String replies;
+    replies.reserve(256);
+    mqtt::LanSink sink(replies);
+    mqtt::dispatch(json, length, sink, true);
+    String array;
+    array.reserve(replies.length() + 2);
+    array += '[';
+    array += replies;
+    array += ']';
+    return array;
+}
+
+bool lanPasswordHmac(const char* data, size_t length, uint8_t digest[32])
+{
+    const char* key = mqtt::devicePassword();
+    return mqtt_platform::hmacSha256(key, strlen(key), data, length, digest);
+}
+
+bool lanHmac(const uint8_t* key, size_t keyLength, const char* data, size_t length, uint8_t digest[32])
+{
+    return mqtt_platform::hmacSha256(reinterpret_cast<const char*>(key), keyLength, data, length, digest);
+}
+
+void lanFillRandom(uint8_t* out, size_t length)
+{
+    mqtt_platform::fillSecureRandom(out, length);
 }
 #endif

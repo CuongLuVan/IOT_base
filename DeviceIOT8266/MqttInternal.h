@@ -5,8 +5,8 @@
 //   MqttTransport.cpp      settings, TLS credentials, connect / reconnect, publish pipeline
 //   MqttSecurity.cpp       hex, replay metadata, HMAC sign / verify
 //   AsconSession.cpp       Ascon session key, encrypt / decrypt, key handshake
-//   CommandDispatcher.cpp  MQTT callback, LAN entry, command password, route table
-//   CommandHandlers.cpp    com 1, 2, 4, 5, 7, 8..13, 14
+//   CommandDispatcher.cpp  MQTT callback, LAN entry (+ LAN session helpers), command password, route table
+//   CommandHandlers.cpp    com 1, 2, 4, 5, 7, 8..13, 14, 17, 18
 //   StatusReport.cpp       status report and short replies
 // Platform differences (TLS client, HMAC backend, random) are in MqttPlatform.h.
 //
@@ -103,7 +103,9 @@ using CommandHandler = void (*)(const CommandContext& context);
 
 // Runs one command from MQTT or LAN: size limit, signature, Ascon, password,
 // then the handler of its "com". Unknown com -> {"rc":com,"rs":2}.
-void dispatch(const char* data, size_t length, ReplySink& reply);
+// passwordVerified: a LAN session already proved the device password ("pa"
+// is then not required).
+void dispatch(const char* data, size_t length, ReplySink& reply, bool passwordVerified = false);
 // PubSubClient callback.
 void onMessage(char* topic, uint8_t* payload, unsigned int length);
 // The stored settings changed: read the command password again on next use.
@@ -116,6 +118,8 @@ void handleOnTimerCommand(const CommandContext& context);
 void handleHandshakeCommand(const CommandContext& context);
 void handleScheduleCommand(const CommandContext& context);
 void handleThresholdCommand(const CommandContext& context);
+void handleRelayPolicyCommand(const CommandContext& context);
+void handleCycleCommand(const CommandContext& context);
 
 namespace status {
 // The full status report. replyTo 0 = unsolicited (no "rc" / "rs"); id > 0

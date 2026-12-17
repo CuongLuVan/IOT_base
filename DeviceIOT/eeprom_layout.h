@@ -11,7 +11,8 @@
 //   EEPROM_ADDR_WIFI_SSID                     2    33    35
 //   EEPROM_ADDR_WIFI_PASS                    35    64    99
 //   EEPROM_ADDR_FW_VERSION                   99    16   115
-//   EEPROM_RESERVED_LEGACY_SCHEDULE         115   112   227   old pump rules, never read
+//   RELAY_POLICY_EEPROM_ADDRESS             115    33   148   interlock / power-on / cycles (RelayPolicyCore.h)
+//   (reserved, legacy pump rules)           148    79   227   never read
 //   EEPROM_ADDR_MQTT_SETTINGS (JSON)        227   448   675
 //   MTLS_CA_CERT_ADDRESS                    675   704  1379
 //   MTLS_CLIENT_CERT_ADDRESS               1379   768  2147
@@ -48,6 +49,10 @@ enum class WifiMode : uint8_t {
 #define FW_VERSION_MAX_LENGTH 15
 #define EEPROM_RESERVED_LEGACY_SCHEDULE_ADDRESS (EEPROM_ADDR_FW_VERSION + FW_VERSION_MAX_LENGTH + 1)
 #define EEPROM_RESERVED_LEGACY_SCHEDULE_SIZE 112
+// Relay policy record (RelayPolicyCore.h) at the start of the legacy region:
+// its magic + CRC never match the old pump-rule bytes, which read as defaults.
+#define RELAY_POLICY_EEPROM_ADDRESS EEPROM_RESERVED_LEGACY_SCHEDULE_ADDRESS
+#define RELAY_POLICY_EEPROM_SIZE 33
 
 // Compact MQTT settings JSON (only the fields NetworkMqtt reads).
 #define EEPROM_ADDR_MQTT_SETTINGS (EEPROM_RESERVED_LEGACY_SCHEDULE_ADDRESS + EEPROM_RESERVED_LEGACY_SCHEDULE_SIZE)
@@ -119,4 +124,6 @@ static_assert(MTLS_CA_CERT_ADDRESS == 675, "EEPROM layout moved: CA certificate"
 static_assert(ASCON_PUBLIC_KEYS_ADDRESS == 2501, "EEPROM layout moved: Ascon keys");
 static_assert(SCHEDULE_EEPROM_ADDRESS == 2831, "EEPROM layout moved: schedules");
 static_assert(THRESHOLD_EEPROM_ADDRESS == 3063, "EEPROM layout moved: threshold rules");
+static_assert(RELAY_POLICY_EEPROM_ADDRESS == 115 && RELAY_POLICY_EEPROM_SIZE <= EEPROM_RESERVED_LEGACY_SCHEDULE_SIZE,
+              "relay policy must stay inside the legacy region");
 static_assert(EEPROM_SIZE <= 3072, "EEPROM layout exceeds the 3 KB budget");

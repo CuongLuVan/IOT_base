@@ -8,6 +8,7 @@
 #include "Common.h"
 #include "CommandResult.h"
 #include "HttpServer.h"
+#include "LanSession.h"
 #include "NetworkMqtt.h"
 #include "TaskDevice.h"
 #include "TaskSensor.h"
@@ -84,8 +85,36 @@ int firstReplyStatus(const String& replies)
     return document[0]["rs"] | -1;
 }
 
+// Legacy routes ("pa" in clear): refused with LAN_REQUIRE_SESSION, blocked
+// while the shared lockout is active, and a wrong "pa" counts as a failure.
+bool legacyRouteRefused()
+{
+#if LAN_REQUIRE_SESSION
+    http_server::sendJson(403, "{\"error\":\"session required: POST /lan/hello, /lan/login, /lan/s\"}");
+    return true;
+#elif ENABLE_LAN_SESSION
+    return lan_session::rejectWhenLocked();
+#else
+    return false;
+#endif
+}
+
+void noteLegacyResult(int status)
+{
+#if ENABLE_LAN_SESSION
+    if (status == toWire(CommandStatus::WrongPassword)) {
+        lan_session::recordPasswordFailure();
+    } else if (status >= 0) {
+        lan_session::recordPasswordSuccess();
+    }
+#else
+    (void)status;
+#endif
+}
+
 void handleControl()
 {
+    if (legacyRouteRefused()) return;
     DeviceWebServer& server = http_server::server();
     long com = 0;
     if (!parseLong(server.arg("com"), com)) {
@@ -109,6 +138,7 @@ void handleControl()
     serializeJson(command, json);
 
     const int status = firstReplyStatus(handleLanCommand(json.c_str(), json.length()));
+    noteLegacyResult(status);
     if (status == toWire(CommandStatus::Ok)) {
         http_server::sendJson(HTTP_STATUS_OK, deviceInfoPayload());
     } else if (status == toWire(CommandStatus::WrongPassword)) {
@@ -144,6 +174,7 @@ void handleLanOptions()
 // -> {"ip":"...","data":[replies]}; 422 when the command gave no reply.
 void handleLan()
 {
+    if (legacyRouteRefused()) return;
     const String body = http_server::server().arg("plain");
     if (body.length() == 0 || body.length() > LAN_REQUEST_MAX_LENGTH) {
         sendLanError(400, "body must be a JSON object {data: command} within the MQTT packet size");
@@ -168,6 +199,7 @@ void handleLan()
         return;
     }
     const String replies = handleLanCommand(command.c_str(), command.length());
+    noteLegacyResult(firstReplyStatus(replies));
     if (replies.length() <= 2) {
         sendLanError(422, "command rejected or unknown");
         return;
@@ -215,6 +247,9 @@ void registerRoutes(DeviceWebServer& server)
     server.on("/control", HTTP_ANY, handleControl);
     server.on(LAN_CONTROL_PATH, HTTP_POST, handleLan);
     server.on(LAN_CONTROL_PATH, HTTP_OPTIONS, handleLanOptions);
+#endif
+#if ENABLE_LAN_SESSION
+    lan_session::registerRoutes(server);
 #endif
     registerLoraRoutes(server);
 }

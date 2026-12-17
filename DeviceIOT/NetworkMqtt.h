@@ -38,6 +38,18 @@ bool commandPasswordMatches(const char* received);
 String handleLanCommand(const char* json, size_t length);
 #endif
 
+#if ENABLE_LAN_SESSION
+// LAN session command (LanSession.cpp): like handleLanCommand, but the session
+// already proved the device password, so no "pa" is required.
+String handleLanSessionCommand(const char* json, size_t length);
+// HMAC-SHA256 keyed with the device password ("mqtt_pwd" of the setup JSON).
+bool lanPasswordHmac(const char* data, size_t length, uint8_t digest[32]);
+// HMAC-SHA256 with an arbitrary key (session key).
+bool lanHmac(const uint8_t* key, size_t keyLength, const char* data, size_t length, uint8_t digest[32]);
+// Hardware random bytes.
+void lanFillRandom(uint8_t* out, size_t length);
+#endif
+
 #if ENABLE_ASCON_AEAD128
 // Encrypts with the current MQTT session key for the HTTP API.
 // Fails closed until the first key exists.

@@ -93,22 +93,41 @@ function buildAdminRouter(ctx, { admin }) {
     res.json(await db('sensors').where({ id: req.params.id }).first());
   }));
 
-  r.get('/ac-devices', wrap(async (_req, res) => res.json(await db('ac_devices'))));
+  // IR fields (integration_type 'ir'): ir_protocol (IRremoteESP8266 name, e.g. DAIKIN), ir_model,
+  // bridge_client_id (clientId of the DeviceIOT ESP32 with the IR LED), command_topic (default
+  // sub_c/{bridge_client_id}), command_password (the bridge's "pa"; write-only), default_mode, default_fan.
+  const AC_FIELDS = ['current_setpoint', 'supports_feedback', 'integration_type', 'mqtt_topic', 'ir_protocol', 'ir_model',
+    'bridge_client_id', 'command_topic', 'command_password', 'default_mode', 'default_fan'];
+  const IR_MODES = ['auto', 'cool', 'heat', 'dry', 'fan'];
+  const IR_FANS = ['auto', 'min', 'low', 'medium', 'high', 'max'];
+  const publicAc = (d) => d && ({ ...d, command_password: undefined, has_command_password: Boolean(d.command_password) });
+  const checkAc = (b) => {
+    if (b.default_mode !== undefined && b.default_mode !== null && !IR_MODES.includes(b.default_mode)) throw new HttpError(400, 'invalid_default_mode');
+    if (b.default_fan !== undefined && b.default_fan !== null && !IR_FANS.includes(b.default_fan)) throw new HttpError(400, 'invalid_default_fan');
+    if (b.ir_protocol !== undefined && b.ir_protocol !== null && !/^[A-Z0-9_]{2,32}$/i.test(b.ir_protocol)) throw new HttpError(400, 'invalid_ir_protocol');
+    if (b.bridge_client_id !== undefined && b.bridge_client_id !== null && !/^[A-Za-z0-9_.-]{1,64}$/.test(b.bridge_client_id)) throw new HttpError(400, 'invalid_bridge_client_id');
+  };
+  r.get('/ac-devices', wrap(async (_req, res) => res.json((await db('ac_devices')).map(publicAc))));
   r.post('/ac-devices', wrap(async (req, res) => {
     const b = req.body || {};
     if (!b.device_id || !b.zone_id) throw new HttpError(400, 'invalid_input');
+    checkAc(b);
     const type = b.integration_type || 'mqtt';
+    if (type === 'ir' && (!b.ir_protocol || !(b.bridge_client_id || b.command_topic))) throw new HttpError(400, 'ir_needs_protocol_and_bridge');
     const id = b.id || `ac_${b.device_id}`;
-    await db('ac_devices').insert({ id, zone_id: b.zone_id, device_id: b.device_id, integration_type: type, supports_feedback: b.supports_feedback ?? type === 'mqtt', current_setpoint: b.current_setpoint ?? null, status: 'unknown', mqtt_topic: b.mqtt_topic || null });
+    const row = { id, zone_id: b.zone_id, device_id: b.device_id, integration_type: type, supports_feedback: b.supports_feedback ?? type === 'mqtt', current_setpoint: b.current_setpoint ?? null, status: 'unknown', mqtt_topic: b.mqtt_topic || null };
+    for (const k of AC_FIELDS.slice(4)) if (b[k] !== undefined) row[k] = b[k];
+    await db('ac_devices').insert(row);
     await ctx.audit({ userId: req.user.id, action: 'ac.created', objectType: 'ac', objectId: id });
-    res.status(201).json(await db('ac_devices').where({ id }).first());
+    res.status(201).json(publicAc(await db('ac_devices').where({ id }).first()));
   }));
   r.put('/ac-devices/:id', wrap(async (req, res) => {
+    checkAc(req.body || {});
     const patch = {};
-    for (const k of ['current_setpoint', 'supports_feedback', 'integration_type', 'mqtt_topic']) if (req.body[k] !== undefined) patch[k] = req.body[k];
+    for (const k of AC_FIELDS) if (req.body[k] !== undefined) patch[k] = req.body[k];
     await db('ac_devices').where({ id: req.params.id }).update(patch);
-    await ctx.audit({ userId: req.user.id, action: 'ac.updated', objectType: 'ac', objectId: req.params.id, details: patch });
-    res.json(await db('ac_devices').where({ id: req.params.id }).first());
+    await ctx.audit({ userId: req.user.id, action: 'ac.updated', objectType: 'ac', objectId: req.params.id, details: { ...patch, command_password: patch.command_password ? '***' : undefined } });
+    res.json(publicAc(await db('ac_devices').where({ id: req.params.id }).first()));
   }));
 
   // AI models never change on their own: a new model is "draft" until an admin approves it.

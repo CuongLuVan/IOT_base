@@ -31,6 +31,11 @@ enum CommandType : uint8_t {
     COMMAND_TYPE_SCHEDULE_LIST = 13,
     // {"com":14,"id":1|2,"value":N}: sensor threshold rule (ThresholdControl.h).
     COMMAND_TYPE_THRESHOLD = 14,
+    // {"com":17[,"il":[masks],"dt":ms][,"pm":0..2,"pk":mask]}: interlock groups,
+    // dead time and power-on state (docs/Relay.md). Reply {"rc":17,"rs","il","dt","pm","pk","cy"}.
+    COMMAND_TYPE_RELAY_POLICY = 17,
+    // {"com":18,"id":1|2,"po":mask,"on":s,"of":s,"en":0|1}: repeating ON/OFF cycle timer.
+    COMMAND_TYPE_CYCLE = 18,
 };
 
 // Valid "com" range on the wire; anything else is rejected with rs=2.

@@ -92,6 +92,44 @@ authentication for LAN. On an untrusted LAN:
   signed command captured on the LAN can be resent;
 - or disable `ENABLE_LAN_CONTROL`.
 
+## LAN session (recommended)
+
+Enabled by `ENABLE_LAN_SESSION` (defaults to `ENABLE_LAN_CONTROL`); code in
+`LanSession.cpp` / `LanSessionCore.h`, identical to DeviceIOT. Works without the
+broker or the Internet and **never sends the device password on the network**:
+
+```
+POST /lan/hello  {}                                  -> {"ch":"<32 hex>","ttl":30}
+POST /lan/login  {"ch":"..","cn":"<16..64 hex>","pf":"<64 hex>"}
+                 pf = HMAC-SHA256(key = device password, "login|" + ch + "|" + cn)
+                                                     -> {"sid":"<16 hex>","idle":600,"max":3600}
+session key sk = HMAC-SHA256(key = device password, "session|" + ch + "|" + cn)   (never sent)
+POST /lan/s      {"sid":"..","seq":1,"data":"{\"com\":1,\"value\":1}","mac":"<64 hex>"}
+                 mac = HMAC-SHA256(key = sk, sid + "|" + seq + "|" + data)
+                                                     -> {"ip":"..","data":[...]} like /lan
+POST /lan/logout {"sid","seq","mac"}  mac over sid + "|" + seq + "|logout"
+```
+
+- `ch` is single use and expires after 30 s; `cn` is a client random value.
+- `data` is the command JSON **as a string** (the exact bytes under the MAC); no
+  `"pa"` needed inside a session.
+- `seq` must strictly increase within a session: a captured command cannot be
+  replayed (409).
+- At most 2 sessions (the least recently used is evicted); a session ends after
+  10 min without a command or 1 h after login; reboot or a new device password
+  closes all sessions.
+- Lockout: 5 failures in a row (bad proof, bad MAC, wrong `pa` on `/lan` or
+  `/control`) -> every LAN route answers `429 {"error":"locked","retry":<s>}` for
+  60 s, doubling per lock up to 15 min.
+- `LAN_REQUIRE_SESSION 1`: the legacy `/lan` and `/control` (password in clear)
+  answer 403.
+- Remaining limits: plain HTTP (commands and status readable, not forgeable or
+  replayable); with Ascon enabled LAN is still not a fallback; revoking a share
+  in web_manager does not change the device password.
+
+Not compiled or tried on hardware in the current development environment; the
+pure logic is tested in `tests/core_logic_test.cpp` (`make test`).
+
 ## web_manager
 
 LAN control **does not go through the web_manager server**: the browser on the

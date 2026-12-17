@@ -11,6 +11,8 @@
 #include "../Aht10.h"
 #include "../AirQuality.h"
 #include "../ByteCodec.h"
+#include "../LanSessionCore.h"
+#include "../RelayPolicyCore.h"
 #include "../Countdown.h"
 #include "../OnTimer.h"
 #include "../PassageCounter.h"
@@ -664,6 +666,165 @@ static void testPmD4()
     for (uint8_t value : frame) CHECK(!corrupt.push(value, reading));
 }
 
+
+// LanSessionCore.h: challenge use-once / expiry, sequence replay, idle expiry,
+// LRU eviction and the failure lockout with doubling length.
+static void testLanSession()
+{
+    using namespace lan_session;
+    Core core;
+    uint8_t ch[kChallengeBytes];
+    std::memset(ch, 0x11, sizeof(ch));
+    core.issueChallenge(ch, 1000);
+    CHECK(core.takeChallenge(ch, 2000));
+    CHECK(!core.takeChallenge(ch, 2000));          // single use
+    core.issueChallenge(ch, 1000);
+    CHECK(!core.takeChallenge(ch, 1000 + kChallengeTtlMs + 1));  // expired (and consumed)
+    uint8_t other[kChallengeBytes];
+    std::memset(other, 0x22, sizeof(other));
+    CHECK(!core.takeChallenge(other, 1000));        // never issued
+
+    uint8_t id1[kSessionIdBytes], id2[kSessionIdBytes], id3[kSessionIdBytes], key[kKeyBytes];
+    std::memset(id1, 1, sizeof(id1));
+    std::memset(id2, 2, sizeof(id2));
+    std::memset(id3, 3, sizeof(id3));
+    std::memset(key, 9, sizeof(key));
+    core.open(id1, key, 0);
+    Session* s = core.find(id1, 10);
+    CHECK(s != nullptr);
+    CHECK(core.acceptCommand(s, 1, 10) == CommandCheck::Ok);
+    CHECK(core.acceptCommand(s, 1, 11) == CommandCheck::Replay);
+    CHECK(core.acceptCommand(s, 0, 11) == CommandCheck::Replay);
+    CHECK(core.acceptCommand(s, 5, 12) == CommandCheck::Ok);
+    CHECK(core.acceptCommand(nullptr, 6, 12) == CommandCheck::UnknownSession);
+    // idle expiry
+    CHECK(core.find(id1, 12 + kSessionIdleMs + 1) == nullptr);
+    // LRU eviction with kMaxSessions == 2
+    core.open(id1, key, 100);
+    core.open(id2, key, 200);
+    core.acceptCommand(core.find(id1, 300), 1, 300);   // id1 used more recently
+    core.open(id3, key, 400);                           // evicts id2
+    CHECK(core.find(id2, 400) == nullptr);
+    CHECK(core.find(id1, 400) != nullptr);
+    CHECK(core.find(id3, 400) != nullptr);
+    // absolute expiry even when active
+    Session* busy = core.find(id3, 400);
+    for (uint32_t t = 1; t <= 6; ++t) core.acceptCommand(busy, t, 400 + t * (kSessionIdleMs - 1000));  // last at 3594400: idle OK, age > max
+    CHECK(core.find(id3, 400 + kSessionMaxMs + 1) == nullptr);
+    core.closeAll();
+    CHECK(core.activeSessions(0) == 0);
+
+    // lockout: 5 failures -> 60 s, next 5 -> 120 s; success resets
+    Core lock;
+    for (int i = 0; i < kMaxFailures - 1; ++i) lock.recordFailure(1000);
+    CHECK(!lock.locked(1000));
+    lock.recordFailure(1000);
+    CHECK(lock.locked(1000));
+    CHECK(lock.lockRemainingMs(1000) == kLockBaseMs);
+    CHECK(!lock.locked(1000 + kLockBaseMs));
+    for (int i = 0; i < kMaxFailures; ++i) lock.recordFailure(100000);
+    CHECK(lock.lockRemainingMs(100000) == 2 * kLockBaseMs);
+    for (int round = 0; round < 10; ++round)
+        for (int i = 0; i < kMaxFailures; ++i) lock.recordFailure(200000);
+    CHECK(lock.lockRemainingMs(200000) == kLockMaxMs);
+    lock.recordSuccess();
+    CHECK(!lock.locked(200000));
+    // wrap-around of millis()
+    Core wrap;
+    for (int i = 0; i < kMaxFailures; ++i) wrap.recordFailure(0xFFFFFF00UL);
+    CHECK(wrap.locked(0x00000100UL));
+}
+
+
+// RelayPolicyCore.h: record round trip / legacy bytes, validation, interlock
+// (last ON wins, dead time), power-on state, cycle edges.
+static void testRelayPolicy()
+{
+    using namespace relay_policy;
+    const uint8_t outputs = 0x0F;
+    Config c = defaults();
+    c.groups[0] = 0x03;
+    c.deadMs = 500;
+    c.powerMode = PowerMode::Restore;
+    c.lastState = 0x05;
+    c.cycles[1] = {0x08, 60, 240, true};
+    CHECK(valid(c, outputs));
+    uint8_t rec[kRecordSize];
+    encode(c, rec);
+    Config back;
+    CHECK(decode(rec, outputs, back));
+    CHECK(back.groups[0] == 0x03 && back.deadMs == 500 && back.powerMode == PowerMode::Restore);
+    CHECK(back.cycles[1].offSeconds == 240 && back.cycles[1].enabled);
+    rec[5] ^= 1;                                   // corrupt -> defaults
+    CHECK(!decode(rec, outputs, back));
+    CHECK(back.powerMode == PowerMode::Off && back.groups[0] == 0);
+    uint8_t legacy[kRecordSize];
+    std::memset(legacy, 0xFF, sizeof(legacy));     // blank / old pump-rule bytes
+    CHECK(!decode(legacy, outputs, back));
+
+    Config bad = defaults();
+    bad.groups[0] = 0x01;                          // single port
+    CHECK(!valid(bad, outputs));
+    bad.groups[0] = 0x03; bad.groups[1] = 0x06;    // overlapping groups
+    CHECK(!valid(bad, outputs));
+    bad = defaults(); bad.groups[0] = 0x30;        // port not on the board
+    CHECK(!valid(bad, outputs));
+    bad = defaults(); bad.cycles[0] = {0x01, 10, 10, true}; bad.cycles[1] = {0x01, 5, 5, true};
+    CHECK(!valid(bad, outputs));                    // two cycles on one port
+    bad = defaults(); bad.cycles[0] = {0x01, 0, 10, true};
+    CHECK(!valid(bad, outputs));
+
+    // resolve: newly ON wins, otherwise lowest bit
+    const uint8_t groups[kGroupCount] = {0x03, 0, 0, 0};
+    CHECK(resolveGroups(groups, 0x01, 0x03) == 0x02);
+    CHECK(resolveGroups(groups, 0x00, 0x03) == 0x01);
+    CHECK(resolveGroups(groups, 0x00, 0x07) == 0x05);
+    // power-on: restore, but never both ports of a group
+    Config p = defaults(); p.groups[0] = 0x03; p.powerMode = PowerMode::Restore; p.lastState = 0x03;
+    CHECK(powerOnState(p, outputs) == 0x01);
+    p.powerMode = PowerMode::On; p.powerMask = 0x04;
+    CHECK(powerOnState(p, outputs) == 0x04);
+    p.powerMode = PowerMode::Off;
+    CHECK(powerOnState(p, outputs) == 0);
+
+    // interlock without dead time: immediate swap
+    Config il = defaults(); il.groups[0] = 0x03;
+    InterlockGate gate;
+    CHECK(gate.apply(il, 0x01, 0x03, 0) == 0x02);
+    // with dead time: OFF now, ON after deadMs unless a new action in the group
+    il.deadMs = 500;
+    InterlockGate dead;
+    uint8_t out = dead.apply(il, 0x01, 0x03, 1000);
+    CHECK(out == 0x00 && dead.pending() == 0x02);
+    CHECK(dead.apply(il, out, out, 1200) == 0x00);
+    CHECK(dead.apply(il, out, out, 1500) == 0x02);
+    CHECK(dead.pending() == 0);
+    out = dead.apply(il, 0x02, 0x03, 2000);         // back to port 1: wait again
+    CHECK(out == 0x00);
+    CHECK(dead.apply(il, 0x00, 0x00, 2100) == 0x00);  // unchanged request keeps pending
+    CHECK(dead.apply(il, 0x00, 0x02, 2200) == 0x02);  // new action cancels pending 0x01
+    CHECK(dead.pending() == 0);
+    // ports outside groups untouched
+    CHECK(gate.apply(il, 0x00, 0x04, 0) == 0x04);
+
+    // cycles: ON at start, OFF after on, ON after off, resync after a stall
+    Config cy = defaults(); cy.cycles[0] = {0x01, 10, 20, true};
+    CycleRunner run;
+    CycleRunner::Edges e = run.step(cy, 0);
+    CHECK(e.on == 0x01 && e.off == 0);
+    CHECK(run.step(cy, 9999).on == 0 && run.step(cy, 9999).off == 0);
+    e = run.step(cy, 10000);
+    CHECK(e.off == 0x01);
+    e = run.step(cy, 30000);
+    CHECK(e.on == 0x01);
+    e = run.step(cy, 500000);                        // stalled: one edge only
+    CHECK(e.off == 0x01);
+    CHECK(run.step(cy, 500001).on == 0);
+    cy.cycles[0].enabled = false;
+    e = run.step(cy, 600000);
+    CHECK(e.on == 0 && e.off == 0);
+}
+
 int main()
 {
     testCalendar();
@@ -687,6 +848,8 @@ int main()
     testPmD4();
     testAht10();
     testPassageCounter();
+    testLanSession();
+    testRelayPolicy();
     if (failures == 0) std::printf("All core logic tests passed\n");
     return failures == 0 ? 0 : 1;
 }

@@ -31,5 +31,7 @@ httpServer.listen(app.get('port'), function () {
   // Contexts (automation): loaded from MySQL into RAM, commands over MQTT.
   if (process.env.MQTT_CONTEXT_ENABLED !== 'false') {
     require('./app/context/contextService.js').start();
+    // Scenes / multi-device automations share its broker client and device list.
+    require('./app/context/automationService.js').start();
   }
 })

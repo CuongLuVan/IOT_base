@@ -6,6 +6,7 @@
 #include "DebugInfo.h"
 #include "Memory.h"
 #include "OnTimer.h"
+#include "RelayPolicy.h"
 #include "ScheduleEngine.h"
 #include "ThresholdControl.h"
 #include "define_All.h"
@@ -26,6 +27,7 @@ bool stageAll()
     staged = OnTimer::stage() || staged;
     staged = Countdown::stage() || staged;
     staged = ThresholdControl::stage() || staged;
+    staged = RelayPolicy::stage() || staged;
     return staged;
 }
 

@@ -8,6 +8,7 @@ const { createNotifier } = require('./services/notify');
 const { createAcAdapter } = require('./services/acAdapter');
 const { createAcStatusService } = require('./services/acStatus');
 const { createProposalService } = require('./services/proposals');
+const { createIrBridge } = require('./services/irBridge');
 const { handleSensorMessage } = require('./services/ingest');
 const { nowIso, toDbDate, nowMs } = require('./lib/time');
 
@@ -24,6 +25,7 @@ function createContext({ db, log = consoleLog, overrides = {} }) {
   ctx.ac = createAcAdapter(ctx);
   ctx.proposals = createProposalService(ctx);
   ctx.acStatus = createAcStatusService(ctx);
+  if (!ctx.bridges.ir) ctx.bridges.ir = createIrBridge(ctx);
 
   // Manual change on the AC / by an operator: pause automatic proposals and drop pending ones.
   ctx.setManualOverride = async (zoneId, userId, reason) => {
@@ -45,6 +47,12 @@ function createContext({ db, log = consoleLog, overrides = {} }) {
       const device = await db('ac_devices').where({ device_id: parts[5], zone_id: parts[3] }).first();
       if (!device) return { accepted: false, reason: 'unknown_ac' };
       return ctx.acStatus.handle({ ...data, ac_id: parts[5] }, device);
+    }
+    // IR bridge ack {"rc":16,...} arrives on the bridge device's own pub_c topic.
+    const m = /^pub_c\/([^/]+)$/.exec(topic);
+    if (m && ctx.bridges.ir && ctx.bridges.ir.handleAck) {
+      let data = null; try { data = JSON.parse(payload.toString('utf8')); } catch (_) { /* handled by ingest */ }
+      if (data && Number(data.rc) === 16 && data.se === undefined) return ctx.bridges.ir.handleAck(m[1], data);
     }
     return handleSensorMessage(ctx, topic, payload);
   };

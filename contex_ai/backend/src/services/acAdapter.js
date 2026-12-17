@@ -36,9 +36,14 @@ function createAcAdapter(ctx) {
       await ctx.mqtt.publish(commandTopic(device, zone), payload);
       return { sent: true, payload };
     }
-    // ir / modbus / api: plug a concrete bridge here (ctx.bridges[type]).
+    // ir / modbus / api: a concrete bridge in ctx.bridges[type] (ir: services/irBridge.js).
+    // bridge.send -> {payload, awaitAck}: awaitAck = the command stays SENT until the bridge acks it.
     const bridge = ctx.bridges && ctx.bridges[device.integration_type];
     if (!bridge) throw new Error(`no_adapter_for_${device.integration_type}`);
+    if (typeof bridge.send === 'function') {
+      const out = await bridge.send(device, zone, payload);
+      return { sent: true, payload: out.payload || payload, awaitAck: Boolean(out.awaitAck) };
+    }
     await bridge.setTemperature(device, payload.temperature, payload);
     return { sent: true, payload };
   }
