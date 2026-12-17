@@ -4,6 +4,7 @@
 
 namespace {
 
+#if ENABLE_COMPRESS_JSON
 String joinValues(const int* values, size_t count)
 {
     String text;
@@ -14,11 +15,40 @@ String joinValues(const int* values, size_t count)
     }
     return text;
 }
+#else
+// Centi-units (2750) to real units (27.5).
+double fromCenti(int value)
+{
+    return value / 100.0;
+}
+#endif
 
 }  // namespace
 
 void writeDeviceInfo(JsonObject target, const InfoSensor& sensorValue, const InfoDeviceControl& statusDevice)
 {
+#if !ENABLE_COMPRESS_JSON
+    target["se"] = DEVICE_SERVICE_ID;
+    JsonObject va = target["va"].to<JsonObject>();
+    va["humi"] = fromCenti(sensorValue.valueHumi);
+    va["temp"] = fromCenti(sensorValue.valueTemp);
+#if DEVICE_SERVICE_ID == DEVICE_SERVICE_DUST
+    va["aqi"] = sensorValue.valueDust;
+    va["pm25"] = sensorValue.valueDust_PM2_5;
+    va["pm10"] = sensorValue.valueDust_PM10;
+    va["pm1"] = sensorValue.valueDust_PM1;
+#elif DEVICE_SERVICE_ID == DEVICE_SERVICE_PEOPLE_COUNTER
+    va["distance"] = sensorValue.valueDistance;
+    va["count"] = sensorValue.valueCount;
+#endif
+    va["status"] = sensorValue.valueControl;
+
+    JsonObject co = target["co"].to<JsonObject>();
+    co["port"] = statusDevice.device_port;
+    co["click"] = statusDevice.button_click;
+    co["button"] = statusDevice.button_status;
+    co["count"] = statusDevice.count_info;
+#else
 #if DEVICE_SERVICE_ID == DEVICE_SERVICE_DUST
     const int va[] = {sensorValue.valueHumi,       sensorValue.valueTemp,      sensorValue.valueDust,
                       sensorValue.valueDust_PM2_5, sensorValue.valueDust_PM10, sensorValue.valueDust_PM1,
@@ -32,6 +62,7 @@ void writeDeviceInfo(JsonObject target, const InfoSensor& sensorValue, const Inf
     target["se"] = DEVICE_SERVICE_ID;
     target["va"] = joinValues(va, sizeof(va) / sizeof(va[0]));
     target["co"] = joinValues(co, sizeof(co) / sizeof(co[0]));
+#endif
 }
 
 // Plaintext: the MQTT and HTTP senders apply Ascon themselves.

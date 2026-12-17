@@ -54,10 +54,17 @@ struct DeviceCommand {
     uint16_t autoOffSeconds;  // Schedule commands only; 0 = no auto OFF.
 };
 
-// Device info message: {"se":DEVICE_SERVICE_ID,"va":"<sensor list>","co":"<status list>"}.
-// "va" (dust):    humidity,temperature,dust AQI,PM2.5,PM10,PM1,control.
-// "va" (counter): humidity,temperature,distance mm,passage count,control.
-// "co" = device_port,button_click,button_status,count_info.
+// Device info message: {"se":DEVICE_SERVICE_ID,"va":<sensors>,"co":<status>}.
+// ENABLE_COMPRESS_JSON 1: "va" / "co" are comma lists (centi-units for
+//   temperature / humidity):
+//   "va" (dust):    humidity,temperature,dust AQI,PM2.5,PM10,PM1,control.
+//   "va" (counter): humidity,temperature,distance mm,passage count,control.
+//   "co" = device_port,button_click,button_status,count_info.
+// ENABLE_COMPRESS_JSON 0: "va" / "co" are objects, temperature / humidity in
+//   real units:
+//   "va" (dust):    {"humi","temp","aqi","pm25","pm10","pm1","status"}
+//   "va" (counter): {"humi","temp","distance","count","status"}
+//   "co" = {"port","click","button","count"}
 void writeDeviceInfo(JsonObject target, const InfoSensor& sensorValue, const InfoDeviceControl& statusDevice);
 String getInfoDevice(const InfoSensor& sensorValue, const InfoDeviceControl& statusDevice);
 

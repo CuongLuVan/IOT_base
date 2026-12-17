@@ -23,6 +23,12 @@
 #error "DEVICE_SERVICE_ID must be 2 (dust, PM-D4) or 3 (people counter, AHT10 + VL53L0X)."
 #endif
 
+// Device info message ("va" / "co" of getInfoDevice and the status reports).
+//   1: compact form, comma lists:  "va":"5012,2750,...","co":"1,0,0,12"
+//   0: named fields, temperature / humidity in real units:
+//      "va":{"humi":50.12,"temp":27.5,...,"status":1},"co":{"port":1,...}
+#define ENABLE_COMPRESS_JSON 1
+
 // This build has no LoRa radio. Keep it locked off so radio code and
 // its hardware pins cannot be enabled accidentally.
 #define SUPPORT_LORA 0
