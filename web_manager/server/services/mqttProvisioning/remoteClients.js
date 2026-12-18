@@ -26,6 +26,15 @@ function createBrokerClient(client) {
     listRenewals: ({ since = 0 } = {}) => client.get('/v1/renewals?since=' + encodeURIComponent(since)),
     requestRenewal: (clientId, body) => client.post(id(clientId) + '/renewal-request', body),
     recoveryTicket: (clientId, body) => client.post(id(clientId) + '/recovery-ticket', body),
+    // Cloned-identity handling (scope broker:identity, mqttBroker/registry/identityGuard.js)
+    identityOverview: () => client.get('/v1/identity/overview'),
+    identityAlerts: ({ status = 'open', clientId = null } = {}) => client.get('/v1/identity/alerts?status=' + encodeURIComponent(status) + (clientId ? '&clientId=' + encodeURIComponent(clientId) : '')),
+    acknowledgeAlert: (alertId, body) => client.post('/v1/identity/alerts/' + encodeURIComponent(alertId) + '/ack', body),
+    getIdentity: (clientId) => client.get(id(clientId) + '/identity'),
+    quarantine: (clientId, body) => client.post(id(clientId) + '/quarantine', body),
+    release: (clientId, body) => client.post(id(clientId) + '/release', body),
+    markCompromised: (clientId, body) => client.post(id(clientId) + '/compromise', body),
+    approveRecovery: (clientId, body) => client.post(id(clientId) + '/recovery', body),
   };
 }
 

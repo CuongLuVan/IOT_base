@@ -78,7 +78,13 @@ function configVersion(parts) {
   return crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16);
 }
 
-function createRegistry({ brokerDir, sessions = nullSessions, files = brokerFiles, now = () => Date.now(), log = console }) {
+/**
+ * identity (optional, registry/identityGuard.js): quarantined / compromised
+ * identities cannot register a new certificate, renew (evaluateClient) or keep
+ * a session (sweepSessions); a registration during an approved recovery
+ * re-activates the identity.
+ */
+function createRegistry({ brokerDir, sessions = nullSessions, files = brokerFiles, now = () => Date.now(), log = console, identity = null }) {
   function read(keys) {
     return files.readBrokerFiles(brokerDir, keys);
   }
@@ -140,6 +146,7 @@ function createRegistry({ brokerDir, sessions = nullSessions, files = brokerFile
     files.updateBrokerFiles(brokerDir, keys, (s) => {
       if (revokedSet(s.revoked).has(fingerprint256)) throw new ServiceError(409, 'certificate_revoked', 'This certificate was revoked and cannot be registered again.');
       const existing = s.deviceCerts.devices.find((d) => d && d.clientId === clientId);
+      if (identity) identity.assertRegistrable(clientId, fingerprint256, existing && existing.fingerprint256);
       const entry = { clientId, fingerprint256, source, generation: input.generation == null ? null : input.generation, updatedAt: new Date(now()).toISOString() };
       const kind = input.kind || (existing && existing.kind) || null;
       if (kind) entry.kind = kind;
@@ -185,6 +192,7 @@ function createRegistry({ brokerDir, sessions = nullSessions, files = brokerFile
     if (state.fingerprint256 !== fingerprint256) {
       throw new ServiceError(500, 'not_confirmed', 'Registration of ' + clientId + ' could not be read back from the broker configuration.');
     }
+    if (identity) identity.onRegistered(clientId, fingerprint256);
     log.info && log.info('[registry] registered ' + clientId + ' ' + fingerprint256 + (replaced ? ' (replaced ' + replaced + ', grace ' + grace + ' s)' : ''));
     return Object.assign(state, { confirmed: true, replacedFingerprint256: replaced, disconnected });
   }
@@ -298,6 +306,7 @@ function createRegistry({ brokerDir, sessions = nullSessions, files = brokerFile
   function evaluateClient(clientId, peer) {
     const s = read(['deviceCerts', 'revoked']);
     const entry = s.deviceCerts.devices.find((d) => d && d.clientId === clientId) || null;
+    if (identity && identity.isBlocked(clientId)) return { ok: false, reason: 'identity_blocked', entry };
     return Object.assign(evaluatePeer({ entry, revoked: revokedSet(s.revoked), peer, now: now() }), { entry });
   }
 
@@ -355,7 +364,13 @@ function createRegistry({ brokerDir, sessions = nullSessions, files = brokerFile
     let disconnected = 0;
     const closed = new Set();
     for (const session of live) {
-      if (!session.fingerprint256 || closed.has(session.clientId)) continue; // non-TLS sessions are not managed here
+      if (closed.has(session.clientId)) continue;
+      if (identity && identity.isBlocked(session.clientId)) {
+        disconnected += sessions.disconnect(session.clientId, 'identity_blocked');
+        closed.add(session.clientId);
+        continue;
+      }
+      if (!session.fingerprint256) continue; // non-TLS sessions are not managed here
       const verdict = evaluatePeer({ entry: byId.get(session.clientId), revoked, peer: { fingerprint256: session.fingerprint256, subjectCN: session.subjectCN }, now: now() });
       if (!verdict.ok) {
         disconnected += sessions.disconnect(session.clientId, verdict.reason);

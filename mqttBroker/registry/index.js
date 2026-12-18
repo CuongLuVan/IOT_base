@@ -6,5 +6,7 @@ module.exports = Object.assign({},
   require('./renewalGateway.js'),
   require('./renewalPolicy.js'),
   require('./renewalStore.js'),
+  require('./identityGuard.js'),
+  require('./identityChallenge.js'),
   { brokerFiles: require('./brokerFiles.js') },
 );

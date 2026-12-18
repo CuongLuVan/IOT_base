@@ -1,3 +1,6 @@
 
 # Broker Registry runtime state (idempotency store)
 registry-data/
+
+# Identity guard runtime status (registry/identityGuard.js)
+mqtt_identity_state.json

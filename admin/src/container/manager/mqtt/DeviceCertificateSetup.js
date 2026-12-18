@@ -43,6 +43,22 @@ const initialInput = {
   device_ip: DEFAULT_DEVICE_IP,
 };
 
+// Prefill from the identity page ("Danh tính thiết bị" -> cấp lại danh tính):
+// #/mqtt_device_certificate?mqtt_id=..&content=..&mqtt_pub=..&mqtt_sub=..
+// Only public values; credentials are always typed by the administrator.
+const PREFILL_FIELDS = ['mqtt_id', 'content', 'mqtt_pub', 'mqtt_sub'];
+function prefilledInput() {
+  const hash = typeof window !== 'undefined' ? window.location.hash || '' : '';
+  const query = hash.indexOf('?') === -1 ? '' : hash.slice(hash.indexOf('?') + 1);
+  const params = new URLSearchParams(query);
+  const out = { ...initialInput };
+  PREFILL_FIELDS.forEach((name) => {
+    const value = params.get(name);
+    if (value) out[name] = value.slice(0, 40);
+  });
+  return out;
+}
+
 function validateInput(input) {
   if (!/^[A-Za-z0-9_.-]{1,32}$/.test(input.mqtt_id)) return 'MQTT Client ID không hợp lệ.';
   if (/[+#]/.test(input.mqtt_pub)) return 'Topic publish không được chứa + hoặc #.';
@@ -89,7 +105,7 @@ function submitFormToDevice(url, body) {
 }
 
 const DeviceCertificateSetup = () => {
-  const [input, setInput] = React.useState(initialInput);
+  const [input, setInput] = React.useState(prefilledInput);
   const [result, setResult] = React.useState(null);
   const [sending, setSending] = React.useState(false);
 

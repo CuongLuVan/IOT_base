@@ -90,6 +90,39 @@ var brokerRegistry = require('./registry');
 // Certificate renewal service (registry/renewalGateway.js), created in startRegistry().
 var certRenewal = null;
 
+// Cloned-identity protection (registry/identityGuard.js, docs/IOT_IDENTITY_CLONING.md):
+// - a new connection whose clientId already has an ACTIVE session is refused
+//   (the connected session is never kicked out by a newcomer); a session that
+//   stopped talking (keepalive x 1.5) may be replaced (device reboot / roaming);
+// - duplicates, alternating sessions and challenge-counter regressions raise
+//   alerts (web_manager / admin "Danh tính thiết bị");
+// - quarantined / compromised identities are refused at connect and renewal.
+// Settings: mqtt_identity_guard.json; status: mqtt_identity_state.json.
+// Never logs secrets: clientId, remote address, short public fingerprints only.
+var identityGuard = brokerRegistry.createIdentityGuard({ brokerDir: __dirname });
+// Application challenge-response (anti-replay) on _identity/<clientId>/challenge|response,
+// keyed with the client's HMAC key (mqtt_message_auth.json). Off unless enabled per client.
+var identityChallenge = brokerRegistry.createChallengeManager({
+  guard: identityGuard,
+  keyOf: function(clientId) {
+    try {
+      var keys = brokerRegistry.brokerFiles.readBrokerFiles(__dirname, ['messageAuth']).messageAuth.keys;
+      return Object.prototype.hasOwnProperty.call(keys, clientId) ? keys[clientId] : null;
+    } catch (err) {
+      console.error('Identity challenge: message auth keys not loaded:', err.message);
+      return null;
+    }
+  },
+  publish: function(topic, payload) { publishMessage(topic, payload); },
+  disconnect: function(clientId, reason) { return moscaSessions.disconnect(clientId, reason); }
+});
+process.on('exit', function() { identityGuard.flush(); });
+
+function remoteAddressOf(client) {
+  var stream = client && client.connection && client.connection.stream;
+  return stream && stream.remoteAddress ? String(stream.remoteAddress) : null;
+}
+
 if (enableTLSCertificate) {
   try {
     // Ensure secure settings exist (created above when enable_TLS_SSL true)
@@ -451,7 +484,22 @@ var authenticate = function(client, username, password, callback) {
         recordBruteForceFailure(client, username, bruteForceConfig);
       }
     }
-    callback(null, authorized);
+    if (!authorized || !client || !client.id) {
+      callback(null, authorized);
+      return;
+    }
+    // Credentials are valid: now the identity policy. A refusal here (duplicate
+    // of an active session, quarantined identity) is not a brute-force failure.
+    var peer = peerCertificateOf(client);
+    var decision = identityGuard.checkConnect({
+      clientId: client.id,
+      remote: remoteAddressOf(client),
+      fingerprint256: peer && peer.fingerprint256 ? peer.fingerprint256 : null
+    });
+    if (!decision.allow) {
+      console.warn('Connection refused for', client.id, '(' + decision.reason + ')');
+    }
+    callback(null, decision.allow);
   }
 
   function checkCredentials(bruteForceConfig) {
@@ -704,7 +752,24 @@ function verifyReplayProtection(client, topic, payload, config) {
   return true;
 }
 
+// _identity/<clientId>/... topics belong to the broker: a client may only answer
+// its own challenge; the answer is consumed here and never forwarded.
+function handleIdentityPublish(client, idTopic, payload, callback) {
+  if (idTopic.invalid || !client || idTopic.clientId !== client.id || idTopic.kind !== 'response') {
+    console.warn('Identity topic publish refused for', client && client.id);
+    callback(null, false);
+    return;
+  }
+  identityChallenge.handleResponse(client.id, client.identitySessionId, payload, { remote: remoteAddressOf(client) });
+  callback(null, true);
+}
+
 var authorizePublish = function(client, topic, payload, callback) {
+  var idTopic = identityChallenge.parseTopic(topic);
+  if (idTopic) {
+    handleIdentityPublish(client, idTopic, payload, callback);
+    return;
+  }
   function authorizeReplay() {
     if (!enableAttack || !client || !topic) {
       authorizeTopic(client, topic, 'publish', callback);
@@ -744,6 +809,11 @@ var authorizePublish = function(client, topic, payload, callback) {
 };
 
 var authorizeSubscribe = function(client, topic, callback) {
+  var idTopic = identityChallenge.parseTopic(topic);
+  if (idTopic) {
+    callback(null, Boolean(client && !idTopic.invalid && idTopic.kind === 'challenge' && idTopic.clientId === client.id));
+    return;
+  }
   authorizeTopic(client, topic, 'subscribe', callback);
 };
 
@@ -752,6 +822,12 @@ var authorizeSubscribe = function(client, topic, callback) {
 // instead of at the next reconnect. Devices and services are not re-checked
 // (their rules do not change at runtime and this costs one ACL read per message).
 var authorizeForward = function(client, packet, callback) {
+  // Identity challenges reach only their client (also through '#' subscriptions); answers reach nobody.
+  var idTopic = identityChallenge.parseTopic(packet && packet.topic);
+  if (idTopic) {
+    callback(null, Boolean(client && !idTopic.invalid && idTopic.kind === 'challenge' && idTopic.clientId === client.id));
+    return;
+  }
   var identity = client && (client.id || client.user);
   if (!enableACL || typeof identity !== 'string' || identity.indexOf('acc_') !== 0) {
     callback(null, true);
@@ -761,8 +837,37 @@ var authorizeForward = function(client, packet, callback) {
 };
 
 
+// Packets that prove a session is alive (a half-open session stops sending them).
+var ACTIVITY_PACKETS = ['pingreq', 'publish', 'subscribe', 'unsubscribe', 'puback', 'pubrec', 'pubrel', 'pubcomp'];
+
 server.on('clientConnected', function(client) {
-   // console.log('client connected');
+  if (!client || !client.id) return;
+  var sessionId = crypto.randomBytes(8).toString('hex');
+  client.identitySessionId = sessionId;
+  var peer = peerCertificateOf(client);
+  identityGuard.sessionOpened({
+    clientId: client.id,
+    sessionId: sessionId,
+    keepalive: client.keepalive,
+    remote: remoteAddressOf(client),
+    fingerprint256: peer && peer.fingerprint256 ? peer.fingerprint256 : null
+  });
+  var connection = client.connection;
+  if (connection && typeof connection.on === 'function') {
+    var touch = function() { identityGuard.activity(client.id, sessionId); };
+    ACTIVITY_PACKETS.forEach(function(name) { connection.on(name, touch); });
+  }
+  identityChallenge.onConnected(client.id, sessionId);
+});
+
+server.on('clientDisconnected', function(client) {
+  if (!client || !client.id) return;
+  identityGuard.sessionClosed(client.id, client.identitySessionId, 'disconnected');
+  identityChallenge.onDisconnected(client.id, client.identitySessionId);
+});
+
+server.on('subscribed', function(topic, client) {
+  if (client && client.id) identityChallenge.onSubscribed(client.id, topic);
 });
 
 // fired when a message is received
@@ -802,7 +907,8 @@ var moscaSessions = {
       return {
         clientId: id,
         fingerprint256: peer && peer.fingerprint256 ? peer.fingerprint256 : null,
-        subjectCN: peer && peer.subject ? peer.subject.CN : null
+        subjectCN: peer && peer.subject ? peer.subject.CN : null,
+        remote: remoteAddressOf(clients[id])
       };
     });
   },
@@ -820,7 +926,9 @@ var moscaSessions = {
 // grace periods, revocations) to sessions that are already connected.
 // BROKER_RENEWAL_PORT enables the certificate renewal gateway (registry/renewalGateway.js).
 function startRegistry() {
-  var registry = brokerRegistry.createRegistry({ brokerDir: __dirname, sessions: moscaSessions });
+  var registry = brokerRegistry.createRegistry({ brokerDir: __dirname, sessions: moscaSessions, identity: identityGuard });
+  identityGuard.bindRegistry(registry);
+  identityGuard.bindSessions(moscaSessions);
   try {
     certRenewal = brokerRegistry.startRenewalFromEnv({ registry: registry, brokerDir: __dirname }).service;
   } catch (err) {
@@ -828,15 +936,16 @@ function startRegistry() {
     certRenewal = brokerRegistry.createRenewalService({ registry: registry, brokerDir: __dirname, pki: null });
   }
   try {
-    brokerRegistry.startFromEnv({ registry: registry, brokerDir: __dirname, renewal: certRenewal });
+    brokerRegistry.startFromEnv({ registry: registry, brokerDir: __dirname, renewal: certRenewal, identity: identityGuard });
   } catch (err) {
     console.error('Broker Registry API not started:', err.message);
   }
   var sweepMs = Number(process.env.BROKER_SESSION_SWEEP_MS || 30000);
-  if (enableTLSCertificate && sweepMs > 0) {
+  // The sweep also closes sessions of identities quarantined / compromised by another process.
+  if (sweepMs > 0) {
     setInterval(function() {
       try {
-        certRenewal.sweep();
+        if (enableTLSCertificate) certRenewal.sweep();
         registry.sweepSessions();
       } catch (err) {
         console.error('Session sweep failed:', err.message);

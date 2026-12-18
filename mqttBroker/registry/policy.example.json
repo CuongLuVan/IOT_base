@@ -1,4 +1,4 @@
 {
-  "web_manager": ["broker:register", "broker:acl", "broker:revoke", "broker:read"],
+  "web_manager": ["broker:register", "broker:acl", "broker:revoke", "broker:read", "broker:renewal", "broker:identity"],
   "monitoring": ["broker:read"]
 }

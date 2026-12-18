@@ -23,6 +23,10 @@ const FILES = {
   // Certificates revoked through the registry: refused at connect even if a stale
   // entry remains elsewhere. Created on first use.
   revoked: { name: 'mqtt_revoked.json', array: 'certificates', initial: { certificates: [] } },
+  // Identity status of each clientId (registry/identityGuard.js): quarantined /
+  // compromised identities are refused at connect, renewal and registration.
+  // Contains no secret (status, fingerprints, who / when / why).
+  identity: { name: 'mqtt_identity_state.json', object: 'clients', initial: { clients: {} } },
 };
 // Rules written by the device-access service carry this marker.
 const ACCOUNT_RULE_SOURCE = 'web_manager/device_access';

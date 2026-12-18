@@ -1,0 +1,19 @@
+{
+  "staleFactor": 1.5,
+  "defaultStaleSeconds": 90,
+  "windowSeconds": 600,
+  "duplicateThreshold": 3,
+  "flapThreshold": 4,
+  "autoQuarantine": false,
+  "historyPerClient": 200,
+  "maxAlerts": 1000,
+  "recoveryTtlHours": 72,
+  "challenge": {
+    "mode": "off",
+    "clients": [],
+    "timeoutSeconds": 20,
+    "intervalSeconds": 0,
+    "topicPrefix": "_identity",
+    "maxCounterSkip": 1000000
+  }
+}

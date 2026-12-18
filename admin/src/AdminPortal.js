@@ -62,6 +62,7 @@ const OeeDashboard = lazyResource(() => import(/* webpackChunkName: "admin-oee-d
 const LineOeeDashboard = lazyResource(() => import(/* webpackChunkName: "admin-line-oee" */ './container/pages/LineOeeDashboard'));
 const DeviceCertificateSetup = lazyResource(() => import(/* webpackChunkName: "admin-device-certificate" */ './container/manager/mqtt/DeviceCertificateSetup'));
 const MqttCertificateStatus = lazyResource(() => import(/* webpackChunkName: "admin-mqtt-cert-status" */ './container/manager/mqtt/MqttCertificateStatus'));
+const MqttIdentityGuard = lazyResource(() => import(/* webpackChunkName: "admin-mqtt-identity" */ './container/manager/mqtt/MqttIdentityGuard'));
 const DeviceStatusHistory = lazyResource(() => import(/* webpackChunkName: "admin-device-history" */ './container/manager/mqtt/DeviceStatusHistory'));
 const adminDataProvider = jsonServerProvider(HOST_HTTP);
 const adminReducers = { chatBoxData };
@@ -90,6 +91,7 @@ const AdminPortal = ({ onSwitchPortal }) => {
       <Resource name="mqtt_user" options={{ label: 'mqtt khách hàng', menuParent: 'mqtt' }} icon={SupervisorAccountIcon} list={NomalTable} />
       <Resource name="mqtt_device_certificate" options={{ label: 'Chứng chỉ device', menuParent: 'mqtt' }} icon={BuildIcon} list={DeviceCertificateSetup} />
       <Resource name="mqtt_certificate_status" options={{ label: 'Hạn chứng chỉ', menuParent: 'mqtt' }} icon={BuildIcon} list={MqttCertificateStatus} />
+      <Resource name="mqtt_identity_guard" options={{ label: 'Danh tính thiết bị', menuParent: 'mqtt' }} icon={BuildIcon} list={MqttIdentityGuard} />
       <Resource name="mqtt_device_history" options={{ label: 'Lịch sử trạng thái', menuParent: 'mqtt' }} icon={BuildIcon} list={DeviceStatusHistory} />
       <Resource name="machine_monitoring" options={{ label: 'Machine Monitor', menuParent: 'mqtt' }} icon={BuildIcon} list={MachineMonitoring} />
       <Resource name="oee_dashboard" options={{ label: 'OEE Dashboard', menuParent: 'mqtt' }} icon={BuildIcon} list={OeeDashboard} />

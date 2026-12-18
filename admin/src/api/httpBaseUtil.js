@@ -175,6 +175,38 @@ export const issueMqttRecoveryTicket = (clientId, ttlHours) => {
   return httpPostData(API_URL + 'mqtt-clients/' + encodeURIComponent(clientId) + '/recovery-ticket', ttlHours ? { ttl_hours: ttlHours } : {});
 }
 
+// Cloned MQTT identities (web_manager /api/mqtt-clients/.../identity, admin levels only).
+// Overview without the "please wait" popup: the page refreshes it periodically.
+export const getMqttIdentityOverview = () => {
+  const url = API_URL + 'mqtt-clients/identity/overview';
+  return axios.get(url, getHeader(url)).then((response) => response.data);
+}
+export const getMqttIdentity = (clientId) => {
+  const url = API_URL + 'mqtt-clients/' + encodeURIComponent(clientId) + '/identity';
+  return axios.get(url, getHeader(url)).then((response) => response.data);
+}
+export const acknowledgeMqttIdentityAlert = (alertId, note) => {
+  return httpPostData(API_URL + 'mqtt-clients/identity/alerts/' + encodeURIComponent(alertId) + '/ack', { note });
+}
+export const quarantineMqttIdentity = (clientId, reason) => {
+  return httpPostData(API_URL + 'mqtt-clients/' + encodeURIComponent(clientId) + '/quarantine', { reason });
+}
+export const releaseMqttIdentity = (clientId, note) => {
+  return httpPostData(API_URL + 'mqtt-clients/' + encodeURIComponent(clientId) + '/release', { note });
+}
+// confirm must repeat the clientId (irreversible: certificates and HMAC key revoked).
+export const compromiseMqttIdentity = (clientId, reason, confirm) => {
+  return httpPostData(API_URL + 'mqtt-clients/' + encodeURIComponent(clientId) + '/compromise', { reason, confirm });
+}
+// The real device was verified out of band: { method, reference, note, ttl_hours }.
+export const approveMqttIdentityRecovery = (clientId, data) => {
+  return httpPostData(API_URL + 'mqtt-clients/' + encodeURIComponent(clientId) + '/recovery', data);
+}
+// New key + certificate + HMAC key for an ESP device in recovery (key shown once).
+export const reissueMqttIdentity = (clientId, data) => {
+  return httpPostData(API_URL + 'mqtt-clients/' + encodeURIComponent(clientId) + '/reissue', data || {});
+}
+
 // Device status history (web_manager: MongoDB sensor_data, admin only).
 export const getDeviceHistoryDevices = () => {
   return httpGetData(API_URL + 'mongodb/device-history/devices');
