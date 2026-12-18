@@ -15,7 +15,8 @@ namespace http_server {
 enum class Routes : uint8_t {
     None,
     Station,      // /control, /update, /lan, /lora.
-    SetupPortal,  // /, /setup, /wifi, /lora.
+    SetupPortal,  // Hotspot (WIFI_AP only): /, /setup, /wifi, /lora.
+    WifiPortal,   // Fallback access point next to the station (WIFI_AP_STA): /, /wifi, /lora; no /setup.
 };
 
 // Replaces the running server (if any) with a new one serving routes.

@@ -24,7 +24,7 @@
 #error "The device button must toggle an existing output."
 #endif
 
-// Device button: toggles BUTTON_TOGGLE_PORT_MASK (TaskDevice).
+// Device button: a 1-2 s press toggles BUTTON_TOGGLE_PORT_MASK (TaskDevice).
 #define DEVICE_BUTTON_PIN 14
 // Network configuration button (GPIO0 / BOOT): a long press selects the Wi-Fi
 // mode (TaskNetwork). A different button from DEVICE_BUTTON_PIN.
@@ -70,7 +70,7 @@
 #error "The device button must toggle an existing output."
 #endif
 
-// Device button: toggles BUTTON_TOGGLE_PORT_MASK (TaskDevice).
+// Device button: a 1-2 s press toggles BUTTON_TOGGLE_PORT_MASK (TaskDevice).
 #define DEVICE_BUTTON_PIN 10
 // Network configuration button (GPIO9 / BOOT): a long press selects the Wi-Fi
 // mode (TaskNetwork). A different button from DEVICE_BUTTON_PIN.

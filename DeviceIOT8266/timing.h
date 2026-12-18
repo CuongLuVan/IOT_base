@@ -56,7 +56,20 @@
 
 #define DEVICE_TASK_PERIOD_MS 25UL
 #define BUTTON_DEBOUNCE_MS 50UL
-#define BUTTON_LONG_PRESS_MS 3000UL
+// DEVICE_BUTTON_PIN is also the network button (board_pins.h), told apart by
+// how long it is held before release:
+//   1-2 s   [BUTTON_TOGGLE_MIN_MS, BUTTON_TOGGLE_MAX_MS)  toggle the output
+//   2-10 s  nothing
+//   >= 10 s NETWORK_BUTTON_HOLD_AP_PORTAL_MS: store WifiMode::ApPortal and
+//           restart into the Wi-Fi setup access point (/setup, /wifi)
+// Shorter than BUTTON_TOGGLE_MIN_MS (a tap) does nothing either.
+#define BUTTON_TOGGLE_MIN_MS 1000UL
+#define BUTTON_TOGGLE_MAX_MS 2000UL
+#define NETWORK_BUTTON_HOLD_AP_PORTAL_MS 10000UL
+#if defined(NETWORK_CONFIG_BUTTON_PIN) && NETWORK_CONFIG_BUTTON_PIN == DEVICE_BUTTON_PIN && \
+    BUTTON_TOGGLE_MAX_MS > NETWORK_BUTTON_HOLD_AP_PORTAL_MS
+#error "A toggle press must end before the network button hold starts."
+#endif
 
 // How long an MQTT / LAN / HTTP handler waits for room in the device command queue.
 #define COMMAND_QUEUE_TIMEOUT_MS 50

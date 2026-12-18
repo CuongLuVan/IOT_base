@@ -85,8 +85,20 @@ void handleRoot()
     http_server::sendJson(HTTP_STATUS_OK, body);
 }
 
+// /setup writes the MQTT identity (private key included): only while the
+// device is a hotspot and nothing else, never next to a running station.
+bool isHotspotMode()
+{
+    return WiFi.getMode() == WIFI_AP;
+}
+
 void handleSetup()
 {
+    if (!isHotspotMode()) {
+        DEVICE_LOG_WARNING("[Setup] /setup refused: the device is not in hotspot mode");
+        sendError(403, "setup_requires_hotspot_mode");
+        return;
+    }
     const String data = requestData();
     if (data.length() == 0 || data.length() > SETUP_REQUEST_MAX_LENGTH) {
         sendError(400, "invalid_setup_payload_size");
@@ -190,10 +202,12 @@ void handleWifi()
 
 }  // namespace
 
-void registerRoutes(DeviceWebServer& server)
+void registerRoutes(DeviceWebServer& server, bool withSetup)
 {
     server.on("/", HTTP_ANY, handleRoot);
-    server.on("/setup", HTTP_POST, handleSetup);
+    if (withSetup) {
+        server.on("/setup", HTTP_POST, handleSetup);
+    }
     server.on("/wifi", HTTP_ANY, handleWifi);
 }
 

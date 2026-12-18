@@ -19,6 +19,11 @@
 
 // GPIO0 is the flash button; DHT11 needs the GPIO2 boot pull-up.
 #define DEVICE_BUTTON_PIN 0  // GPIO0 / D3
+// The same button is the network configuration button: held >= 10 s it stores
+// WifiMode::ApPortal and restarts into the Wi-Fi setup (timing.h, TaskNetwork).
+// It acts on release, so GPIO0 is high again when the chip restarts (not the
+// flash-download boot mode).
+#define NETWORK_CONFIG_BUTTON_PIN DEVICE_BUTTON_PIN
 #define INPUT_PULLUP_PIN 5   // GPIO5 / D1
 
 // DHT11 temperature / humidity sensor.

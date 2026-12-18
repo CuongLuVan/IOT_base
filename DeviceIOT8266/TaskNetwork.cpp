@@ -40,6 +40,12 @@ NetworkRF lora;
 #endif
 
 Role role = Role::SetupPortal;
+// /setup is served only in the two installation modes: a new device
+// (Role::SetupPortal, nothing stored) and WifiMode::ApPortal stored by a long
+// press of the network button (>= NETWORK_BUTTON_HOLD_AP_PORTAL_MS). Never in
+// Station / OTA (not even on their fallback access point) nor in a mode that
+// only falls back to the Wi-Fi page.
+bool setupPageAllowed = false;
 
 InfoSensor sensor = {};
 InfoDeviceControl status = {};
@@ -114,7 +120,9 @@ String readBrokerHost()
 }
 
 #ifdef NETWORK_CONFIG_BUTTON_PIN
-// A long press only stores the selected mode and restarts; setup() starts it.
+// A hold of NETWORK_BUTTON_HOLD_AP_PORTAL_MS or more (DEVICE_BUTTON_PIN, also
+// read by TaskDevice for the 1-2 s toggle) only stores WifiMode::ApPortal and
+// restarts; setup() then opens the Wi-Fi setup access point.
 void serviceNetworkButton(uint32_t nowMs)
 {
     if (networkButton.update(nowMs) != ButtonInput::Event::Released) return;
@@ -222,7 +230,9 @@ void serviceHttp(uint32_t nowMs)
 {
     http_server::Routes wanted = http_server::Routes::None;
     if (wifi.isConfigPortalActive()) {
-        wanted = http_server::Routes::SetupPortal;
+        // /setup only in the installation modes, and only as a pure hotspot (WIFI_AP).
+        wanted = setupPageAllowed && wifi.isHotspotMode() ? http_server::Routes::SetupPortal
+                                                          : http_server::Routes::WifiPortal;
     } else if (wifi.isOnline() && role == Role::Station) {
         wanted = http_server::Routes::Station;
     }
@@ -366,6 +376,10 @@ void TaskNetwork::setup()
 {
     const uint32_t nowMs = millis();
     role = readRole();
+    setupPageAllowed =
+        role == Role::SetupPortal ||
+        (role == Role::WifiPage && static_cast<WifiMode>(Memory::GetInstance()->readByte(EEPROM_ADDR_WIFI_MODE)) ==
+                                       WifiMode::ApPortal);
     DEVICE_LOGF_INFO("[Network] Starting in %s mode\n", roleName(role));
 #ifdef NETWORK_CONFIG_BUTTON_PIN
     networkButton.begin(NETWORK_CONFIG_BUTTON_PIN, INPUT_PULLUP, true, BUTTON_DEBOUNCE_MS);

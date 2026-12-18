@@ -13,7 +13,7 @@ identical in both `docs` folders. Constants live in `timing.h` (section
 | `NetworkWifi.cpp` | Station reconnect state machine, access points, ARP link checks, last-resort restart. |
 | `LinkProbe.cpp` | Non-blocking lwIP probes: gateway / duplicate-address ARP, broker DNS lookup. |
 | `HttpServer.cpp` | The web server; restarted on every new lease. |
-| `SetupPortal.cpp` | `/`, `/setup`, `/wifi`. |
+| `SetupPortal.cpp` | `/`, `/setup` (hotspot mode only), `/wifi`. |
 | `DeviceHttpApi.cpp` | `/update`, `/control`, `/lan`, `/lora`. |
 | ESP32 only: `WifiProvisioning.cpp`, `OtaUpdater.cpp`, `HighSpeedUdpSender.cpp` | BLE / SmartConfig, HTTP OTA, capture datagrams. |
 
@@ -48,13 +48,23 @@ while holding the EEPROM lock, so it never interrupts a flash commit.
 | Stored value | Runs |
 |--------------|------|
 | 1 Station | Station, MQTT, LAN API. No stored SSID: the Wi-Fi page access point. |
-| 4 ApPortal | Access point `WIFI_AP_SSID` with `/`, `/setup`, `/wifi`. |
-| anything else (new device) | Access point `SETUP_PORTAL_AP_SSID` ("setup_now") with the same pages. |
+| 4 ApPortal | Access point `WIFI_AP_SSID` with `/`, `/setup`, `/wifi` (network button held >= 10 s). |
+| anything else (new device) | Access point `SETUP_PORTAL_AP_SSID` ("setup_now") with `/`, `/setup`, `/wifi`. |
 | 2 BleProvision, 3 SmartConfig, 5 Ota | ESP32 only; DeviceIOT8266 opens the Wi-Fi page instead. |
 
+`/setup` is served only in two modes, both a pure hotspot (`WIFI_AP`): a new
+device (no valid mode stored, access point "setup_now") and ApPortal stored
+by holding the network button >= 10 s (`NETWORK_BUTTON_HOLD_AP_PORTAL_MS`).
+Every other mode serves `/` and `/wifi` only on its access point (Station
+without a stored SSID, the fallback access point of an offline Station / OTA,
+a stored mode the firmware does not support): `/setup` gets 404 there, and
+the handler itself answers 403 `setup_requires_hotspot_mode` outside `WIFI_AP`.
 `/setup` stores the MQTT settings and certificates in one EEPROM commit, sets
 ApPortal and restarts; `/wifi` stores the network, sets Station and restarts.
-On ESP32 a long press of `NETWORK_CONFIG_BUTTON_PIN` (GPIO0) only stores a
+On DeviceIOT8266 the device button GPIO0 is also the network button: released
+after 1-2 s it toggles the pump, after 10 s or more it stores ApPortal and
+restarts into the Wi-Fi setup (`ESP_Config`, `/setup` + `/wifi`); 2-10 s does
+nothing. On ESP32 a long press of `NETWORK_CONFIG_BUTTON_PIN` (GPIO0) only stores a
 mode (3 s BLE, 6 s SmartConfig, 10 s Wi-Fi page, 20 s OTA) and restarts.
 
 ## Station link

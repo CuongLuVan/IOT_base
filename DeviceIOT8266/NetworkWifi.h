@@ -35,6 +35,10 @@ public:
     static const char* linkStateName(LinkState state);
     bool isOnline() const;
     bool isConfigPortalActive() const;
+    // Access point only (beginAccessPoint, WIFI_AP), the station is off: the
+    // only mode in which /setup is served. False for the fallback access point
+    // that opens next to the station (WIFI_AP_STA).
+    bool isHotspotMode() const;
     // Changes with every new lease and radio reset: servers and sockets bound
     // before must be restarted.
     uint32_t linkGeneration() const;

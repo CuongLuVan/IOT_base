@@ -5,6 +5,10 @@ Nguồn: `SetupPortal.cpp`, `eeprom_layout.h`, `timing.h`, `config_features.h`.
 Khi thiết bị ở chế độ **ApPortal** (WifiMode = 4), nó phát Access Point và mở web server cấu hình. Web (trang config) gọi lần lượt:
 
 1. `POST /setup` – nạp cấu hình MQTT + chứng chỉ mTLS → thiết bị restart, vẫn ở ApPortal.
+   **Chỉ chạy ở 2 chế độ:** thiết bị mới (chưa cài gì, AP `setup_now`) và ApPortal sau khi giữ nút
+   cấu hình mạng ≥ 10 s (AP `ESP_Config`); cả hai đều là hotspot thuần (`WIFI_AP`). Ở mọi chế độ khác
+   (Station chưa có SSID, AP dự phòng khi Station/OTA mất mạng…) route `/setup` không tồn tại (404); handler còn trả
+   `403 {"success":false,"error":"setup_requires_hotspot_mode"}` nếu không ở `WIFI_AP`.
 2. `POST /wifi` – nạp SSID/password → thiết bị restart sang chế độ Station và trả về danh tính MQTT để web đăng ký vào tài khoản người dùng.
 
 > Thiết bị lưu cấu hình vào **EEPROM** (byte offset), không phải thanh ghi Modbus. "Địa chỉ" bên dưới là offset EEPROM; web không đọc/ghi trực tiếp, chỉ cần dùng để kiểm tra giới hạn kích thước.

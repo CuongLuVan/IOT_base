@@ -77,7 +77,12 @@
 // button debounce works and queued commands are applied without delay.
 #define DEVICE_TASK_PERIOD_MS 25UL
 #define BUTTON_DEBOUNCE_MS 50UL
-#define BUTTON_LONG_PRESS_MS 3000UL
+// DEVICE_BUTTON_PIN toggles BUTTON_TOGGLE_PORT_MASK when released after a
+// press of 1-2 s [BUTTON_TOGGLE_MIN_MS, BUTTON_TOGGLE_MAX_MS); a shorter tap or a
+// longer hold does nothing (same rule as DeviceIOT8266). The Wi-Fi modes are
+// chosen with the separate NETWORK_CONFIG_BUTTON_PIN (board_pins.h).
+#define BUTTON_TOGGLE_MIN_MS 1000UL
+#define BUTTON_TOGGLE_MAX_MS 2000UL
 
 // How long an MQTT / LAN / HTTP handler waits for room in the device command queue.
 #define COMMAND_QUEUE_TIMEOUT_MS 50

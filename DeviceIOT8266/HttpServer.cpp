@@ -171,8 +171,8 @@ void start(Routes routes)
         DEVICE_LOG_ERROR("[HTTP] Not enough memory for the web server");
         return;
     }
-    if (routes == Routes::SetupPortal) {
-        setup_portal::registerRoutes(*instance);
+    if (routes == Routes::SetupPortal || routes == Routes::WifiPortal) {
+        setup_portal::registerRoutes(*instance, routes == Routes::SetupPortal);
         device_http_api::registerLoraRoutes(*instance);
         instance->setMaxBodyLength(SETUP_HTTP_BODY_MAX_LENGTH);
     } else {

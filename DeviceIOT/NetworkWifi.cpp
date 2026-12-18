@@ -463,6 +463,11 @@ bool NetworkWifi::isConfigPortalActive() const
     return portalActive_;
 }
 
+bool NetworkWifi::isHotspotMode() const
+{
+    return portalActive_ && !stationEnabled_;
+}
+
 uint32_t NetworkWifi::linkGeneration() const
 {
     return linkGeneration_;

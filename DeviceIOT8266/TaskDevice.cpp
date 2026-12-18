@@ -69,14 +69,17 @@ void writeOutputs(uint8_t port)
     }
 }
 
-// Returns true when the button was released after a long press (toggle);
-// every release counts as a click.
+// Returns true when the button was released after a press of
+// [BUTTON_TOGGLE_MIN_MS, BUTTON_TOGGLE_MAX_MS) (toggle); longer holds belong to
+// the network button when it shares the pin (TaskNetwork). Every release
+// counts as a click.
 bool pollButton(uint32_t nowMs, bool& clicked)
 {
     clicked = false;
     if (button.update(nowMs) != ButtonInput::Event::Released) return false;
     clicked = true;
-    return button.heldMs(nowMs) >= BUTTON_LONG_PRESS_MS;
+    const uint32_t heldMs = button.heldMs(nowMs);
+    return heldMs >= BUTTON_TOGGLE_MIN_MS && heldMs < BUTTON_TOGGLE_MAX_MS;
 }
 
 size_t drainScheduleEvents(port_arbiter::ScheduleEvent* events)
@@ -110,7 +113,7 @@ void logReport(const port_arbiter::Inputs& inputs, const port_arbiter::Report& r
         DEVICE_LOGF_DEBUG("[Device] Threshold on=0x%02X off=0x%02X\n", inputs.thresholdOn, inputs.thresholdOff);
     }
     if (inputs.countdownOn != 0) DEVICE_LOGF_INFO("[Device] Countdown ON ports=0x%02X\n", inputs.countdownOn);
-    if (inputs.buttonToggle) DEVICE_LOG_INFO("[Device] Button long press: toggle");
+    if (inputs.buttonToggle) DEVICE_LOG_INFO("[Device] Button press: toggle");
     if (report.autoOffCancelled != 0) {
         DEVICE_LOGF_INFO("[Device] Direct control cancels auto OFF, ports=0x%02X\n", report.autoOffCancelled);
     }

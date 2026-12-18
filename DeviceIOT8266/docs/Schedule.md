@@ -202,7 +202,7 @@ Each `set` element is exactly the 6-byte EEPROM record, as text
 ## Auto-off timer (OnTimer, independent of schedules)
 
 Any port that has been **on continuously for N seconds is turned off
-automatically**, whether it was turned on by MQTT (`com:1`), a 3 s button hold
+automatically**, whether it was turned on by MQTT (`com:1`), a 1-2 s button press
 or a schedule. N is a single value shared by all ports.
 
 - Stored as **4 bytes** at 3055..3058 (`ON_TIMER_EEPROM_ADDRESS`, right after
@@ -323,7 +323,7 @@ and request different things: different ON/OFF, or both ON but with a different
 `TaskDevice` keeps a `PortController` for 8 ports (`manualOverride`,
 `scheduleGeneration`, `autoOffDeadline`):
 
-- Direct command (MQTT/HTTP `com:1`, 3 s button hold): immediately changes the
+- Direct command (MQTT/HTTP `com:1`, 1-2 s button press): immediately changes the
   ports in the mask, sets override, increments generation → the old Auto OFF on
   that port is invalidated.
 - The next schedule event on that port: clears override, applies the state,

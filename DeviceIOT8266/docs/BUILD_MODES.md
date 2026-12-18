@@ -41,7 +41,7 @@ Only DHT11, the on-chip ADC (`A0`), and LoRa remain enabled. PMS, IMU, ADS, and 
 | LoRa NSS / reset | GPIO15 / GPIO16 |
 | LoRa IRQ | not connected; receive uses polling |
 | Pump output | GPIO4 / D2 |
-| Device button | GPIO0 / D3 |
+| Device / network button | GPIO0 / D3: 1-2 s toggles the pump, >= 10 s restarts into the Wi-Fi setup (ApPortal) |
 
 GPIO14 is required for LoRa SPI, so the former second device output is deliberately disabled. Ensure DHT11 has an appropriate pull-up to 3.3 V and that the external signal presented to the ESP8266 TOUT pin is within the board/chip ADC limits.
 

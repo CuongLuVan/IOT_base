@@ -174,7 +174,7 @@ Mỗi phần tử `set` là đúng bản ghi 6 byte trong EEPROM, dạng chữ
 ## Hẹn giờ tự tắt (OnTimer, độc lập với lịch)
 
 Cổng nào **bật liên tục đủ N giây thì tự tắt**, dù được bật bằng MQTT
-(`com:1`), giữ nút 3 s hay lịch. N là một giá trị chung cho mọi cổng.
+(`com:1`), nhấn nút 1-2 s hay lịch. N là một giá trị chung cho mọi cổng.
 
 - Lưu **4 byte** tại 3055..3058 (`ON_TIMER_EEPROM_ADDRESS`, ngay sau vùng
   lịch): uint32 little-endian, đơn vị giây, **1..86400 (24 h)**; `0` = không
@@ -282,7 +282,7 @@ ON/OFF, hoặc cùng ON nhưng khác `auto_off`.
 `TaskDevice` giữ `PortController` cho 8 cổng (`manualOverride`,
 `scheduleGeneration`, `autoOffDeadline`):
 
-- Lệnh trực tiếp (MQTT/HTTP `com:1`, giữ nút 3 s): đổi ngay cổng trong mask,
+- Lệnh trực tiếp (MQTT/HTTP `com:1`, nhấn nút 1-2 s): đổi ngay cổng trong mask,
   đặt override, tăng generation → Auto OFF cũ của cổng đó vô hiệu.
 - Sự kiện lịch kế tiếp trên cổng đó: xóa override, áp trạng thái, đặt Auto OFF
   mới nếu bật và `auto_off > 0`.
