@@ -23,7 +23,9 @@ public:
     static bool setPowerOn(relay_policy::PowerMode mode, uint8_t mask);
     // index 0..kCycleCount-1
     static bool setCycle(uint8_t index, const relay_policy::Cycle& cycle);
-    // TaskDevice: the outputs changed (kept for PowerMode::Restore only).
+    // TaskDevice: the outputs after a user action (command, button, schedule,
+    // countdown); kept for PowerMode::Restore only. Cycle and threshold edges
+    // are not noted (flash wear).
     static void noteOutput(uint8_t port);
     // SystemTask (Automation): copies a changed record into the EEPROM RAM copy.
     static bool stage();

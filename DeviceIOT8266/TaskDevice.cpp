@@ -59,6 +59,12 @@ uint8_t outputPort = 0;
 relay_policy::InterlockGate interlockGate;
 relay_policy::CycleRunner cycleRunner;
 uint32_t policyGeneration = 0;
+// PowerMode::Restore keeps the state a person chose (command, button, schedule,
+// countdown), not the edges of cycle timers or threshold rules: those switch
+// often and would wear the flash, and they run again after power-on anyway.
+// Set by such an action, cleared once the outputs are noted (after a pending
+// interlock dead time, so the saved state is the one the person asked for).
+bool restoreNotePending = false;
 // NON-OS: service() runs from a recurrent scheduled function; never nest it.
 bool serviceRunning = false;
 
@@ -156,6 +162,12 @@ void serviceOnce()
     port_arbiter::Report report;
     uint8_t port = arbiter.step(outputPort, inputs, report);
     logReport(inputs, report);
+    // Threshold rules and the on-timer (which follows any ON, threshold ones
+    // included) are left out on purpose.
+    if (inputs.scheduleCount > 0 || inputs.directCount > 0 || inputs.buttonToggle || inputs.countdownOn != 0 ||
+        report.autoOffSwitched != 0) {
+        restoreNotePending = true;
+    }
 
     // Cycle timer edges, then the interlock: it applies to every source above.
     const relay_policy::Config policy = RelayPolicy::snapshot();
@@ -164,6 +176,8 @@ void serviceOnce()
         policyGeneration = generation;
         cycleRunner.restart(nowMs);
         interlockGate.reset();
+        // e.g. Restore just selected: record the current state once.
+        restoreNotePending = true;
     }
     const relay_policy::CycleRunner::Edges edges = cycleRunner.step(policy, nowMs);
     if (edges.on != 0 || edges.off != 0) {
@@ -174,12 +188,15 @@ void serviceOnce()
     if (gated != port) DEVICE_LOGF_DEBUG("[Device] Interlock 0x%02X -> 0x%02X\n", port, gated);
     port = gated;
 
+    if (restoreNotePending && interlockGate.pending() == 0) {
+        restoreNotePending = false;
+        RelayPolicy::noteOutput(port);  // no-op unless Restore and the state differs
+    }
     if (port == outputPort && !clicked) return;
     if (port != outputPort) {
         DEVICE_LOGF_DEBUG("[Device] port 0x%02X -> 0x%02X\n", outputPort, port);
         outputPort = port;
         writeOutputs(outputPort);
-        RelayPolicy::noteOutput(outputPort);
     }
     publish(outputPort, clicked);
 }

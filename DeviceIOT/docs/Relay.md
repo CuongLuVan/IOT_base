@@ -34,6 +34,12 @@ Trả lời: `{"rc":17,"rs":0,"il":[3,0,0,0],"dt":500,"pm":2,"pk":0,"cy":[[mask,
   `Automation` (`SETTINGS_FLUSH_INTERVAL_MS` = 15 s), nên mất điện trong vòng
   15 s sau lần đổi cuối có thể khôi phục trạng thái trước đó. Chỉ ở chế độ này
   việc bật/tắt relay mới ghi EEPROM.
+  Chỉ lưu trạng thái do **người dùng** tạo ra: lệnh (MQTT/LAN/HTTP), nút bấm,
+  lịch hẹn giờ (kể cả auto OFF của lịch) và countdown. Các lần đổi do **hẹn giờ
+  lặp (cycle)**, **ngưỡng** hoặc **on-timer** không được lưu: chúng có thể đổi
+  liên tục và làm mòn flash (mỗi commit ghi lại cả khối EEPROM ~3 KB trong NVS),
+  và sau khi có điện lại chúng tự chạy lại (cycle bắt đầu bằng pha ON, ngưỡng
+  đánh giá lại theo cảm biến).
 - Trạng thái khi cấp nguồn luôn được lọc qua interlock.
 
 ## Lệnh `com 18`: hẹn giờ lặp

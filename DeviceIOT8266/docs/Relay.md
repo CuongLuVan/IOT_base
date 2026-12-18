@@ -10,7 +10,7 @@ ports) are always rejected. Power-on state and cycle timers work.
 | command | effect |
 |---|---|
 | `{"com":17}` | read |
-| `{"com":17,"pm":0\|1\|2,"pk":mask}` | power-on: 0 off (default), 1 ports in `pk` ON, 2 restore last state (saved at most every 15 s) |
+| `{"com":17,"pm":0\|1\|2,"pk":mask}` | power-on: 0 off (default), 1 ports in `pk` ON, 2 restore last state (saved at most every 15 s; only states set by a command, the button, a schedule or a countdown are saved, not cycle / threshold / on-timer edges, to spare the flash) |
 | `{"com":17,"il":[m..],"dt":ms}` | interlock groups / dead time (ESP32 boards with ≥ 2 outputs) |
 | `{"com":18,"id":1\|2,"po":mask,"on":s,"of":s,"en":0\|1}` | repeating ON `on` s / OFF `of` s, 1..86400 s |
 
